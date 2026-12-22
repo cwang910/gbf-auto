@@ -1,0 +1,7 @@
+__pycache__/
+*.log
+run_out*.txt
+debug_*.png
+_text.tmp
+_t.txt
+131462
