@@ -24,6 +24,7 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 - Python 3 + `Pillow` + `numpy`
 - Windows PowerShell 5（UIAutomationClient）
 - Chrome 遊戲視窗 **598×1004**（座標／裁切依此版面調校；改窗大小要重新校）
+- 高 DPI 縮放、Chrome 縮放或書籤列狀態改動會令 HP 條／TURN 模板裁切框失效，要重新校（`--dry` 會印 `turn_sim`）
 
 ## 用法
 
@@ -34,10 +35,18 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 ## 防護
 
 - 滑鼠路徑、click 落點全程 clamp 在 Chrome **網頁內容區**（避開分頁列／網址列／書籤列／窗邊）
+- 點擊前確認目標喺虛擬螢幕範圍內；視窗被移出螢幕就唔撳，唔會夾硬點邊緣
 - 每次 click／按鍵前確認 GBF Chrome 係 foreground，唔係就唔送 input
 - 連續 click 有 ±4px 抖動、彎曲游標軌跡、按壓時長／間隔 0–2 秒隨機
 - 遇到「参戦人数が上限」彈窗會自動 OK；勝利結算（獲得經驗値 → QUEST RESULT → 救援依頼一覧へ）會自動行完
 - 「回復」「奥義温存」等遊戲內按鈕不會主動撳
+
+## 設定與復原
+
+- 主要可調設定集中在 `gbf_auto.py` 頂部的 `CFG`：Raid 名稱、HP 門檻、彈窗座標、未知畫面熔斷次數、turn 相似度門檻
+- Chrome 重開／handle 失效會自動重新搵窗；連續 3 次搶唔到 foreground 亦會重新搵窗
+- 連續 15 次 `unknown screen` 會放棄本輪返外層（`CFG['unknown_screen_limit']` 可調）；同一 streak 只保留第一張 `debug_lowsim.png`
+- `python gbf_auto.py --dry` 會印出 `turn_sim`；喺 TURN1 畫面應該接近 1.0，低過 `CFG['turn_ready_sim']` 就要重新對模板／裁切框
 
 ## 備註
 
