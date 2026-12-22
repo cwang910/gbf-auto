@@ -47,6 +47,9 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 - Chrome 重開／handle 失效會自動重新搵窗；連續 3 次搶唔到 foreground 亦會重新搵窗
 - 連續 15 次 `unknown screen` 會放棄本輪返外層（`CFG['unknown_screen_limit']` 可調）；同一 streak 只保留第一張 `debug_lowsim.png`
 - `python gbf_auto.py --dry` 會印出 `turn_sim`；喺 TURN1 畫面應該接近 1.0，低過 `CFG['turn_ready_sim']` 就要重新對模板／裁切框
+- 書籤返嚟「救援検索」如果停咗喺設定3，會自動撳設定4（シエテＨＬ）再更新列表
+- 撳 FULL 後會等回合自然轉（最多約 45 秒）先再 reload；太快 F5 會打斷攻擊、卡返 TURN1
+- 列表更新後會確認文字真係變咗先讀卡，避免用舊卡誤撳已完結嘅 raid（見到「終了しているマルチバトル」會自動撳 OK）
 
 ## 備註
 

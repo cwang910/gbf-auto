@@ -20,17 +20,20 @@ CFG = {
     'turn_ready_sim': 0.95,          # TURN1 入場門檻（改版面／縮放要重新校）
     'turn_changed_sim': 0.85,        # 低過呢個值就當唔係 TURN 畫面
     'page_top': 110,                 # 視窗頂到網頁內容嘅 offset
-    'list_entry': (458, 385),        # 救援一覽：開シエテＨＬ
+    'list_refresh': (453, 387),      # list reload button centre
+    'preset4': (432, 445),         # 救援検索：設定4（シエテＨＬ）
+    'ended_ok': (273, 615),          # ended-raid dialog OK
     'candidate_hp_x': 300,           # 候選卡：HP 條中段嘅 x
     'dialog_limit_ok': (277, 620),   # 揀卡後「参戦人数上限」OK
     'party_confirm': (372, 800),     # 編成畫面：OK
+    'party_change_ok': (369, 613),   # パーティ編成変更 confirm OK
     'dialog_max3_ok': (272, 615),    # 「最大3つ」OK
     'dialog_limit_dismiss': (272, 615),  # 一般「参戦人数上限」彈窗
     'victory_ok': (272, 545),        # バトルに勝利 OK
     'exp_ok': (270, 675),            # 獲得経験値 OK
     'mission_close': (267, 712),     # ミッション達成 閉じる
     'treasure_close': (142, 650),    # トレジャーアビリティ 閉じる
-    'full_attack': (97, 491),        # バトル：FULL
+    'full_attack': (103, 505),        # バトル：FULL
 }
 
 try:
@@ -334,6 +337,15 @@ def click_name(hwnd, name):
         log('click_name ERR', repr(e))
         return False
 
+def dismiss_ended_dialog(hwnd, txt):
+    """列表資料過時：撳中已完結 raid 會彈確認框，撳 OK 再返外層更新。"""
+    if '終了しているマルチバトル' not in txt:
+        return False
+    log('ended-raid dialog -> OK, 返去更新列表')
+    click(hwnd, *CFG['ended_ok'])
+    time.sleep(rnd(0.4, 0.9))
+    return True
+
 def build_view(txt, img):
     cards = parse_cards(txt)
     hp = hp_slots(img)
@@ -378,12 +390,44 @@ def main():
                 time.sleep(rnd(0.3, 1.0)); continue
             time.sleep(rnd(0.1, 0.5))
             txt = read_text(hwnd)
-            if CFG['raid'] not in txt:
+            if dismiss_ended_dialog(hwnd, txt):
+                continue
+            if '救援依頼一覧' not in txt:
                 log('not list screen; wait', txt[:40].replace('\n', ' ')); time.sleep(rnd(0.5, 2.0)); continue
-            click(hwnd, *CFG['list_entry'])
-            time.sleep(rnd(1.0, 2.0))
+            if CFG['raid'] not in txt:
+                # 更新ボタンだけ押しても設定3（ダーク等）のまま。設定4（シエテＨＬ）に切替える
+                log('list is not on 設定4 -> click 設定4')
+                if not click(hwnd, *CFG['preset4']):
+                    time.sleep(rnd(0.3, 0.8)); continue
+                time.sleep(rnd(1.0, 2.0))
+                txt = read_text(hwnd)
+                if CFG['raid'] not in txt:
+                    log('still not シエテＨＬ list -> retry')
+                    time.sleep(rnd(0.3, 0.8)); continue
+            old_txt = txt
+            click(hwnd, *CFG['list_refresh'])
+            # 固定 sleep 唔夠：列表 DOM 未更新就會拎住舊卡去撳（實測會彈「終了している」）
+            refreshed = False
+            dismissed = False
+            deadline = time.time() + 6.0
+            while time.time() < deadline:
+                time.sleep(rnd(0.3, 0.55))
+                txt = read_text(hwnd)
+                if dismiss_ended_dialog(hwnd, txt):
+                    dismissed = True
+                    break
+                if not txt:
+                    continue
+                if txt != old_txt:
+                    refreshed = True
+                    break
+            if dismissed:
+                continue
+            if not refreshed:
+                log('list not refreshed within 6s -> retry')
+                time.sleep(rnd(0.3, 0.8)); continue
+            time.sleep(rnd(0.35, 0.65))
             img = grab(hwnd)
-            txt = read_text(hwnd)
             view = build_view(txt, img)
             log('view', view)
             cand = next((v for v in view if ok_cand(v)), None)
@@ -396,16 +440,36 @@ def main():
                 time.sleep(rnd(0.3, 0.8)); continue
             time.sleep(rnd(1.0, 2.0))
             txt = read_text(hwnd)
+            if dismiss_ended_dialog(hwnd, txt):
+                continue
             if 'サポーター' not in txt:
                 if ('参戦人数' in txt) or ('上限' in txt):
                     log('limit dialog (after candidate) -> OK')
                     click(hwnd, *CFG['dialog_limit_ok']); time.sleep(rnd(0.5, 1.5)); continue
                 time.sleep(rnd(0.5, 1.5)); txt = read_text(hwnd)
+                if dismiss_ended_dialog(hwnd, txt):
+                    continue
                 if 'サポーター' not in txt:
                     log('party screen not reached -> retry'); continue
-            click(hwnd, *CFG['party_confirm'])
-            time.sleep(rnd(1.0, 2.0))
-            txt = read_text(hwnd)
+            # サポーター画面 OK →（有時候）「パーティ編成変更」確認 → 戰鬥
+            # 實測 loading 中太早撳會被食咗：仲見到サポーター畫面就再撳
+            for _ in range(5):
+                if 'パーティ編成変更' in txt:
+                    log('party change confirm -> OK')
+                    click(hwnd, *CFG['party_change_ok'])
+                elif 'サポーター' in txt:
+                    click(hwnd, *CFG['party_confirm'])
+                else:
+                    break
+                time.sleep(rnd(1.0, 2.0))
+                txt = read_text(hwnd)
+                if dismiss_ended_dialog(hwnd, txt):
+                    break
+            if '終了しているマルチバトル' in txt:
+                continue
+            if ('サポーター' in txt) or ('パーティ編成変更' in txt):
+                log('party flow stuck -> bookmark 本返列表')
+                do_bookmark(hwnd); time.sleep(rnd(1.0, 2.0)); continue
             if ('最大3つ' in txt) or ('最大３つ' in txt):
                 log('max3 dialog -> OK, rest 180s, bookmark 本')
                 click(hwnd, *CFG['dialog_max3_ok']); time.sleep(rnd(175, 200))
@@ -471,8 +535,19 @@ def main():
                 time.sleep(rnd(0.7, 1.8))                # reload 後等 UI 穩定先撳 FULL
                 if random.random() < 0.04:                # 偶然猶豫
                     d = rnd(0.3, 1.5); log('hesitate %.1fs' % d); time.sleep(d)
-                click(hwnd, *CFG['full_attack']); time.sleep(rnd(0.5, 1.5))
-                press_f5(hwnd)
+                click(hwnd, *CFG['full_attack'])
+                # 實測：撳 FULL 後太快 F5 會打斷攻擊、回合卡返 TURN1。等佢自然轉回合先。
+                wait_until = time.time() + 45.0
+                changed = False
+                while time.time() < wait_until:
+                    time.sleep(rnd(0.4, 0.7))
+                    img = grab(hwnd)
+                    if turn_sim(img) < CFG['turn_ready_sim']:
+                        changed = True
+                        break
+                if not changed:
+                    log('still TURN1 after 45s -> F5 retry')
+                    press_f5(hwnd)
             if not done:
                 log('turn change not detected -> restart outer loop')
         except KeyboardInterrupt:
