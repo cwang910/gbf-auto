@@ -5,3 +5,11 @@ debug_*.png
 _text.tmp
 _t.txt
 131462
+
+.venv/
+dist/
+build/
+*.spec
+.ruff_cache/
+profiles/*.local.*
+tessdata/*.traineddata

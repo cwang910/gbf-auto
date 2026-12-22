@@ -1,563 +1,273 @@
-# -*- coding: utf-8 -*-
-"""GBF auto raid loop (standalone). Double-click desktop bat to run."""
-import ctypes, time, sys, os, re, subprocess, random, math
-from ctypes import wintypes
+"""Compatibility mode for the original Japanese six-person raid layout.
+
+The standard launcher opens Raid Desk. This module never starts a live session
+on import, and defaults to a read-only check when run without --siete.
+"""
+
+import re
+import sys
+import time
+import unicodedata
+from threading import Event
+
 import numpy as np
-from PIL import ImageGrab, Image
+from PIL import Image
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-UIA = os.path.join(HERE, 'uia.ps1')
-TMP = os.path.join(HERE, '_text.tmp')
-REF = np.asarray(Image.open(os.path.join(HERE, 'ref_turn1.png')).convert('L'), dtype=float).ravel()
+from raid_session import BreakClock, safe_text
+from raid_vision import ROOT, Unsafe
+from windows_local import Desktop, dpi_aware, uia
 
-# ===================== 可調設定 =====================
+REF = np.asarray(Image.open(ROOT / "ref_turn1.png").convert("L"), dtype=float).ravel()
 CFG = {
-    'raid': 'シエテＨＬ',
-    'window_title': ('グランブルー', 'Chrome'),
+    "raid": "シエテHL",
     # (人數上限, 最低 HP%)；人數越少越可以接受低血線
-    'hp_thresholds': ((2, 50), (4, 70), (99, 90)),
-    'unknown_screen_limit': 15,      # 連續 unknown screen 幾次就放棄呢輪
-    'turn_ready_sim': 0.95,          # TURN1 入場門檻（改版面／縮放要重新校）
-    'turn_changed_sim': 0.85,        # 低過呢個值就當唔係 TURN 畫面
-    'page_top': 110,                 # 視窗頂到網頁內容嘅 offset
-    'list_refresh': (453, 387),      # list reload button centre
-    'preset4': (432, 445),         # 救援検索：設定4（シエテＨＬ）
-    'ended_ok': (273, 615),          # ended-raid dialog OK
-    'candidate_hp_x': 300,           # 候選卡：HP 條中段嘅 x
-    'dialog_limit_ok': (277, 620),   # 揀卡後「参戦人数上限」OK
-    'party_confirm': (372, 800),     # 編成畫面：OK
-    'party_change_ok': (369, 613),   # パーティ編成変更 confirm OK
-    'dialog_max3_ok': (272, 615),    # 「最大3つ」OK
-    'dialog_limit_dismiss': (272, 615),  # 一般「参戦人数上限」彈窗
-    'victory_ok': (272, 545),        # バトルに勝利 OK
-    'exp_ok': (270, 675),            # 獲得経験値 OK
-    'mission_close': (267, 712),     # ミッション達成 閉じる
-    'treasure_close': (142, 650),    # トレジャーアビリティ 閉じる
-    'full_attack': (103, 505),        # バトル：FULL
+    "hp_thresholds": ((2, 50), (4, 70), (99, 90)),
+    "turn_ready_sim": 0.95,  # TURN1 入場門檻（改版面／縮放要重新校）
+    "turn_changed_sim": 0.85,  # 低過呢個值就當唔係 TURN 畫面
+    "list_refresh": (453, 387),  # list reload button centre
+    "candidate_hp_x": 300,  # 候選卡：HP 條中段嘅 x
+    "party_confirm": (372, 800),  # 編成畫面：OK
+    "party_change_ok": (369, 613),  # パーティ編成変更 confirm OK
+    "victory_ok": (272, 545),  # バトルに勝利 OK
+    "exp_ok": (270, 675),  # 獲得経験値 OK
+    "mission_close": (267, 712),  # ミッション達成 閉じる
+    "treasure_close": (142, 650),  # トレジャーアビリティ 閉じる
+    "full_attack": (103, 505),  # バトル：FULL
 }
 
-try:
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-except Exception:
-    pass
-
-user32 = ctypes.windll.user32
-
-
-def is_window(hwnd):
-    """hwnd 仲係咪有效視窗；Chrome 關咗／重建後會變 False。"""
-    return bool(hwnd) and bool(user32.IsWindow(hwnd))
-
-
-class WindowLost(Exception):
-    """Chrome 視窗失效；由 main 外層 loop 重新搵窗。"""
-
-
-def log(*a):
-    line = time.strftime('%H:%M:%S') + ' ' + ' '.join(str(x) for x in a)
-    print(line, flush=True)
-    try:
-        with open(os.path.join(HERE, 'gbf_auto.log'), 'a', encoding='utf-8') as f:
-            f.write(line + '\n')
-    except Exception:
-        pass
-
-
-# ===================== 模擬真人隨機性 =====================
-def rnd(a, b):
-    return random.uniform(a, b)
-
-
-def pause(base, var=0.25, lo=0.02):
-    """瞓 base 秒，前後 ±var 比例隨機，避免固定節奏。"""
-    time.sleep(max(lo, base * random.uniform(1 - var, 1 + var)))
-
-
-class POINT(ctypes.Structure):
-    _fields_ = [('x', wintypes.LONG), ('y', wintypes.LONG)]
-
-
-def cursor_pos():
-    p = POINT()
-    user32.GetCursorPos(ctypes.byref(p))
-    return p.x, p.y
-
-
-def page_bounds(hwnd):
-    """網頁內容區（避開 Chrome 分頁列／網址列／書籤列同窗口邊緣）。"""
-    r = get_rect(hwnd)
-    return r.left + 2, r.top + CFG['page_top'], r.right - 3, r.bottom - 3
-
-
-def human_move(tx, ty, hwnd=None):
-    """用 mouse_event 相對移動，沿微微彎曲嘅路徑逐格行去目標（非瞬移）；
-    如果有 hwnd，全程夾喺網頁內容區入面，唔會飄出 Chrome 窗外。"""
-    if hwnd:
-        bx0, by0, bx1, by1 = page_bounds(hwnd)
-        tx = min(max(tx, bx0), bx1); ty = min(max(ty, by0), by1)
-    sx, sy = cursor_pos()
-    if hwnd and not (bx0 <= sx <= bx1 and by0 <= sy <= by1):
-        # cursor 本來喺網頁外面 → 直接搬入範圍（唔會 click）
-        user32.SetCursorPos(min(max(sx, bx0), bx1), min(max(sy, by0), by1))
-        sx, sy = cursor_pos()
-        time.sleep(rnd(0.02, 0.05))
-    dx, dy = tx - sx, ty - sy
-    dist = math.hypot(dx, dy)
-    if dist < 4:
-        user32.mouse_event(0x0001, 1, 0, 0, 0)
-        time.sleep(rnd(0.02, 0.06))
-        user32.mouse_event(0x0001, -1, 0, 0, 0)
-        return
-    off = rnd(-0.10, 0.10) * dist           # 隨機弧度
-    cx = sx + dx * rnd(0.35, 0.65) - dy / dist * off
-    cy = sy + dy * rnd(0.35, 0.65) + dx / dist * off
-    steps = max(4, min(12, int(dist / 70) + random.randint(1, 3)))
-    for i in range(1, steps + 1):
-        t = i / steps
-        x = int(round((1 - t) ** 2 * sx + 2 * (1 - t) * t * cx + t * t * tx))
-        y = int(round((1 - t) ** 2 * sy + 2 * (1 - t) * t * cy + t * t * ty))
-        if hwnd:
-            x = min(max(x, bx0), bx1); y = min(max(y, by0), by1)
-        qx, qy = cursor_pos()
-        user32.mouse_event(0x0001, x - qx, y - qy, 0, 0)
-        time.sleep(rnd(0.004, 0.012))
-    qx, qy = cursor_pos()
-    if (qx, qy) != (tx, ty):
-        user32.mouse_event(0x0001, tx - qx, ty - qy, 0, 0)
-    time.sleep(rnd(0.02, 0.06))
-    if random.random() < 0.5 and (not hwnd or (bx0 < tx < bx1 and by0 < ty < by1)):
-        user32.mouse_event(0x0001, random.choice([-1, 0, 1]), random.choice([-1, 0, 1]), 0, 0)
-        time.sleep(rnd(0.01, 0.03))
-
-class RECT(ctypes.Structure):
-    _fields_ = [('left', wintypes.LONG), ('top', wintypes.LONG), ('right', wintypes.LONG), ('bottom', wintypes.LONG)]
-
-def find_hwnd():
-    hs = []
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-    def cb(h, l):
-        n = user32.GetWindowTextLengthW(h)
-        buf = ctypes.create_unicode_buffer(n + 1)
-        user32.GetWindowTextW(h, buf, n + 1)
-        if all(s in buf.value for s in CFG['window_title']):
-            hs.append(h)
-        return True
-    user32.EnumWindows(cb, 0)
-    return hs[0] if hs else None
-
-def get_rect(hwnd):
-    if not is_window(hwnd):
-        raise WindowLost('get_rect: hwnd %r 已失效' % (hwnd,))
-    r = RECT()
-    res = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r))
-    if res == 0 and r.right > r.left:
-        return r
-    r2 = RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(r2))
-    return r2
-
-def grab(hwnd):
-    r = get_rect(hwnd)
-    # all_screens=True：跨螢幕／負座標時 bbox 用返同一個虛擬桌面座標系
-    return ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True)
-
-def on_screen(x, y):
-    """點係咪喺虛擬桌面（所有螢幕）範圍內；負座標嘅副螢幕都計。"""
-    vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
-    vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
-    return vx <= x < vx + vw and vy <= y < vy + vh
-
-def click(hwnd, x, y, jit=4):
-    if not is_window(hwnd):
-        raise WindowLost('click: hwnd %r 已失效' % (hwnd,))
-    if not ensure_fg(hwnd):
-        log('！foreground 唔係 GBF -> 唔撳，等一等')
-        return False
-    r = get_rect(hwnd)
-    bx0, by0, bx1, by1 = page_bounds(hwnd)
-    tx = min(max(r.left + x + random.randint(-jit, jit), bx0), bx1)   # 落點隨機偏移，但唔出網頁
-    ty = min(max(r.top + y + random.randint(-jit, jit), by0), by1)
-    if not on_screen(tx, ty):
-        log('！點擊目標出咗螢幕範圍 -> 唔撳')
-        return False
-    human_move(tx, ty, hwnd)
-    time.sleep(rnd(0.05, 0.20))                  # 到埗後停一停
-    if user32.GetForegroundWindow() != hwnd:      # 中途被搶 focus → 唔好撳落去
-        log('！foreground 中途變咗 -> 唔撳')
-        return False
-    user32.mouse_event(0x0002, 0, 0, 0, 0)
-    time.sleep(rnd(0.03, 0.08))                  # 按壓時間
-    user32.mouse_event(0x0004, 0, 0, 0, 0)
-    time.sleep(rnd(0.02, 0.06))
-    return True
-
-def press_f5(hwnd):
-    if not is_window(hwnd):
-        raise WindowLost('press_f5: hwnd %r 已失效' % (hwnd,))
-    if not ensure_fg(hwnd):
-        log('！foreground 唔係 GBF -> 唔送 F5')
-        return False
-    time.sleep(rnd(0.02, 0.15))
-    if user32.GetForegroundWindow() != hwnd:
-        log('！foreground 中途變咗 -> 唔送 F5')
-        return False
-    if random.random() < 0.15:                   # 15% 改用 Ctrl+R 重整
-        user32.keybd_event(0x11, 0, 0, 0)
-        user32.keybd_event(0x52, 0, 0, 0)
-        time.sleep(rnd(0.03, 0.08))
-        user32.keybd_event(0x52, 0, 2, 0)
-        user32.keybd_event(0x11, 0, 2, 0)
-    else:
-        user32.keybd_event(0x74, 0, 0, 0)
-        time.sleep(rnd(0.03, 0.08))
-        user32.keybd_event(0x74, 0, 2, 0)
-    time.sleep(rnd(0.01, 0.04))
-    return True
-
-def ctrl_home(hwnd):
-    if not is_window(hwnd):
-        raise WindowLost('ctrl_home: hwnd %r 已失效' % (hwnd,))
-    if not ensure_fg(hwnd):
-        log('！foreground 唔係 GBF -> 唔送 Ctrl+Home')
-        return False
-    if user32.GetForegroundWindow() != hwnd:
-        return False
-    user32.keybd_event(0x11, 0, 0, 0)
-    user32.keybd_event(0x24, 0, 0, 0)
-    user32.keybd_event(0x24, 0, 2, 0)
-    user32.keybd_event(0x11, 0, 2, 0)
-    return True
-
-def ensure_fg(hwnd):
-    if not is_window(hwnd):
-        return False
-    if user32.GetForegroundWindow() == hwnd:
-        return True
-    user32.ShowWindow(hwnd, 6)
-    time.sleep(0.35)
-    user32.ShowWindow(hwnd, 9)
-    time.sleep(0.55)
-    if user32.GetForegroundWindow() != hwnd:
-        user32.SetForegroundWindow(hwnd)
-        time.sleep(0.4)
-    return user32.GetForegroundWindow() == hwnd
-
-def read_text(hwnd=None):
-    if hwnd and not is_window(hwnd):
-        raise WindowLost('read_text: hwnd %r 已失效' % (hwnd,))
-    # 先刪舊 TMP：PowerShell 失敗時唔可以讀返上一次嘅殘留文字
-    try:
-        os.remove(TMP)
-    except FileNotFoundError:
-        pass
-    args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA, 'text', TMP]
-    if hwnd: args.append(str(hwnd))
-    r = subprocess.run(args,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-    if r.returncode != 0:
-        log('read_text failed rc', r.returncode)
-        return ''
-    try:
-        with open(TMP, 'r', encoding='utf-8', errors='ignore') as f:
-            return f.read()
-    except FileNotFoundError:
-        log('read_text failed: no TMP')
-        return ''
 
 def parse_cards(txt):
+    txt = unicodedata.normalize("NFKC", txt)
     out = []
-    for p in txt.split(CFG['raid'])[1:]:
-        m = re.search(r'(\d)/6[\s\S]*?(\d{2}:\d{2}:\d{2})[\s\S]*?([^\n\r]+?)からの救援依頼', p)
+    for p in txt.split(CFG["raid"])[1:]:
+        m = re.search(
+            r"(\d)/6[\s\S]*?(\d{2}:\d{2}:\d{2})[\s\S]*?([^\n\r]+?)からの救援依頼", p
+        )
         if m:
-            name = m.group(3).replace('\ufffc', '').strip()
-            out.append({'count': int(m.group(1)), 'time': m.group(2), 'name': name})
+            out.append({"count": int(m.group(1)), "time": m.group(2)})
     return out
 
+
 def hp_slots(img):
-    arr = np.asarray(img.convert('RGB')).astype(np.int32)
+    arr = np.asarray(img.convert("RGB")).astype(np.int32)
     xa = arr[:, 232:352, :]
     r, g, b = xa[:, :, 0], xa[:, :, 1], xa[:, :, 2]
     R = (r > 110) & ((r - g) > 30)
     D = (r + g + b) < 260
-    rc = R.sum(1); dc = D.sum(1)
+    rc = R.sum(1)
+    dc = D.sum(1)
     ok = (rc + dc > 60) & (rc > 1) & (rc < 129) & (dc > 5)
     ys = np.where(ok)[0]
     ys = ys[(ys >= 500) & (ys < 1000)]
-    bands = []; cur = []
+    bands = []
+    cur = []
     for y in ys:
         if cur and y - cur[-1] > 3:
-            bands.append(cur); cur = []
+            bands.append(cur)
+            cur = []
         cur.append(int(y))
-    if cur: bands.append(cur)
+    if cur:
+        bands.append(cur)
     bands = [bb for bb in bands if len(bb) >= 3]
     bl = []
     for bb in bands:
         # 只信真正 HP bar 嗰幾行：去除 120+120 嘅底色行（永遠 50%）同邊框雜訊
-        pcts = sorted([round(rc[y] / (rc[y] + dc[y]) * 100, 1) for y in bb
-                       if rc[y] >= 5 and rc[y] + dc[y] <= 135])
+        pcts = sorted(
+            [
+                round(rc[y] / (rc[y] + dc[y]) * 100, 1)
+                for y in bb
+                if rc[y] >= 5 and rc[y] + dc[y] <= 135
+            ]
+        )
         if not pcts:
             pcts = sorted([round(rc[y] / (rc[y] + dc[y]) * 100, 1) for y in bb])
         bl.append(((bb[0] + bb[-1]) // 2, pcts[len(pcts) // 2]))
     slots = [None] * 4
     for i, s in enumerate([555, 669, 785, 901]):
         c = [x for x in bl if abs(x[0] - s) <= 25]
-        if c: slots[i] = min(c, key=lambda t: abs(t[0] - s))
+        if c:
+            slots[i] = min(c, key=lambda t: abs(t[0] - s))
     return slots
 
+
 def turn_sim(img):
-    c = np.asarray(img.crop((150, 118, 235, 150)).convert('L'), dtype=float).ravel()
+    c = np.asarray(img.crop((150, 118, 235, 150)).convert("L"), dtype=float).ravel()
     a = (c - c.mean()) / (c.std() + 1e-6)
     b = (REF - REF.mean()) / (REF.std() + 1e-6)
     return float((a * b).mean())
 
+
 def ok_cand(v):
-    hp, ym = v.get('hp'), v.get('ym')
+    hp, ym = v.get("hp"), v.get("ym")
     if hp is None or ym is None:
         return False
-    n = v['count']
-    for max_n, min_hp in CFG['hp_thresholds']:
+    n = v["count"]
+    if not 1 <= n < 6 or not 0 < hp <= 100:
+        return False
+    for max_n, min_hp in CFG["hp_thresholds"]:
         if n <= max_n:
             return hp >= min_hp
-    return hp >= CFG['hp_thresholds'][-1][1]
+    return hp >= CFG["hp_thresholds"][-1][1]
 
-def do_bookmark(hwnd=None):
-    args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA, 'bookmark']
-    if hwnd: args.append(str(hwnd))
-    subprocess.run(args,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-
-def click_name(hwnd, name):
-    """用 UIA 搵同名 Button 直接 Invoke（唔靠座標，版面變咗都啱）。"""
-    try:
-        r = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA,
-                            'clickname', name, str(hwnd)],
-                           capture_output=True, text=True, timeout=30)
-        return 'CLICKED' in (r.stdout or '')
-    except Exception as e:
-        log('click_name ERR', repr(e))
-        return False
-
-def dismiss_ended_dialog(hwnd, txt):
-    """列表資料過時：撳中已完結 raid 會彈確認框，撳 OK 再返外層更新。"""
-    if '終了しているマルチバトル' not in txt:
-        return False
-    log('ended-raid dialog -> OK, 返去更新列表')
-    click(hwnd, *CFG['ended_ok'])
-    time.sleep(rnd(0.4, 0.9))
-    return True
 
 def build_view(txt, img):
     cards = parse_cards(txt)
     hp = hp_slots(img)
-    return [{'i': i, 'count': c['count'], 'time': c['time'], 'name': c['name'],
-             'hp': hp[i][1] if i < len(hp) and hp[i] else None,
-             'ym': hp[i][0] if i < len(hp) and hp[i] else None}
-            for i, c in enumerate(cards[:4])]
+    return [
+        {
+            "i": i,
+            "count": c["count"],
+            "time": c["time"],
+            "hp": hp[i][1] if i < len(hp) and hp[i] else None,
+            "ym": hp[i][0] if i < len(hp) and hp[i] else None,
+        }
+        for i, c in enumerate(cards[:4])
+    ]
+
+
+def play(io, live=False):
+    def snapshot():
+        text = safe_text(io.read())
+        img = io.frame()
+        if img.size != (598, 1004):
+            raise Unsafe("旧版七剑模式仅支持 598 × 1004 窗口")
+        return text, img
+
+    def reload_battle():
+        text, img = snapshot()
+        if turn_sim(img) < CFG["turn_ready_sim"] or not any(
+            x in text for x in ("攻撃", "奥義温存", "回復")
+        ):
+            raise Unsafe("不能确认战斗画面")
+        io.check()
+        try:
+            io.u.keybd_event(0x74, 0, 0, 0)
+        finally:
+            io.u.keybd_event(0x74, 0, 2, 0)
+
+    def click_confirmed(marker, key):
+        txt, img = snapshot()
+        if marker not in txt:
+            raise Unsafe("当前画面已经改变")
+        io.click(CFG[key], img)
+
+    def list_visible(txt):
+        return (
+            "救援依頼一覧" in txt and CFG["raid"] in txt and "救援依頼一覧へ" not in txt
+        )
+
+    if not live:
+        txt, img = snapshot()
+        print(
+            "可识别卡片",
+            len(build_view(txt, img)),
+            "TURN 相似度",
+            round(turn_sim(img), 3),
+        )
+        return
+
+    dialogs = (
+        ("バトルに勝利", "victory_ok"),
+        ("獲得経験値", "exp_ok"),
+        ("ミッション達成", "mission_close"),
+        ("トレジャーアビリティ", "treasure_close"),
+    )
+    while True:
+        txt, img = snapshot()
+        if not list_visible(txt):
+            raise Unsafe("请在日文救援列表中手动选择七剑搜索条件")
+        io.click(CFG["list_refresh"], img)
+        io.sleep(1.5)
+        text, img = snapshot()
+        if not list_visible(text) or text == txt:
+            raise Unsafe("列表未更新或不可识别")
+        cards = build_view(text, img)
+        if not cards:
+            raise Unsafe("未读出可用卡片")
+        target = next((c for c in cards if ok_cand(c)), None)
+        if not target:
+            io.sleep(5)
+            continue
+        refreshed, frame = snapshot()
+        current = build_view(refreshed, frame)
+        if not list_visible(refreshed) or [
+            (c["i"], c["hp"], c["count"], c["ym"]) for c in current
+        ] != [(c["i"], c["hp"], c["count"], c["ym"]) for c in cards]:
+            raise Unsafe("卡片已经变化")
+        io.click((CFG["candidate_hp_x"], target["ym"]), frame)
+        io.sleep(1.5)
+        click_confirmed("サポーター", "party_confirm")
+        io.sleep(1.5)
+        txt, img = snapshot()
+        if "パーティ編成変更" in txt:
+            click_confirmed("パーティ編成変更", "party_change_ok")
+            io.sleep(1)
+        timeout = time.monotonic() + 35
+        while turn_sim(io.frame()) < CFG["turn_ready_sim"]:
+            if time.monotonic() > timeout:
+                raise Unsafe("等待战斗超时")
+            io.read()
+            io.sleep(0.5)
+        reload_battle()
+        io.sleep(2)
+        for _ in range(25):
+            txt, img = snapshot()
+            if list_visible(txt):
+                break
+            dialog = next(
+                ((label, key) for label, key in dialogs if label in txt), None
+            )
+            if dialog:
+                click_confirmed(*dialog)
+                io.sleep(2)
+                continue
+            if "救援依頼一覧へ" in txt:
+                io.check()
+                uia(io.hwnd, "clickname", "救援依頼一覧へ")
+                io.sleep(2)
+                break
+            similarity = turn_sim(img)
+            if (
+                not any(x in txt for x in ("攻撃", "奥義温存", "回復"))
+                or similarity < CFG["turn_changed_sim"]
+            ):
+                raise Unsafe("无法确认战斗画面")
+            if similarity < CFG["turn_ready_sim"]:
+                io.check()
+                uia(io.hwnd, "bookmark")
+                io.sleep(2)
+                break
+            io.click(CFG["full_attack"], img)
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                io.sleep(0.8)
+                if turn_sim(io.frame()) < CFG["turn_ready_sim"]:
+                    break
+            else:
+                reload_battle()
+            io.sleep(1)
+        else:
+            raise Unsafe("未确认回合变化")
+
 
 def main():
-    dry = '--dry' in sys.argv
-    hwnd = find_hwnd()
-    if not hwnd:
-        print('Chrome GBF window not found'); return
-    log('window', hwnd)
-    if dry:
-        txt = read_text(hwnd); img = grab(hwnd)
-        log('textlen', len(txt)); log('view', build_view(txt, img))
-        log('turn_sim', round(turn_sim(img), 3))   # TURN1 畫面上應該接近 1.0
-        return
-    fg_fails = 0
-    while True:
-        try:
-            if not is_window(hwnd):
-                new = find_hwnd()
-                if not new:
-                    log('！GBF 視窗唔見咗 -> 等 Chrome 重開')
-                    time.sleep(1.0); continue
-                log('window re-bound', hwnd, '->', new)
-                hwnd = new; fg_fails = 0
-            if not ensure_fg(hwnd):
-                fg_fails += 1
-                log('！GBF 唔係 foreground -> 唔送任何輸入，等一等', fg_fails)
-                if fg_fails >= 3:                 # 連續搶唔到焦點：試下重新搵窗
-                    new = find_hwnd()
-                    if new and new != hwnd:
-                        log('window re-bound', hwnd, '->', new)
-                        hwnd = new
-                    fg_fails = 0
-                time.sleep(rnd(0.5, 2.0)); continue
-            fg_fails = 0
-            if not ctrl_home(hwnd):
-                time.sleep(rnd(0.3, 1.0)); continue
-            time.sleep(rnd(0.1, 0.5))
-            txt = read_text(hwnd)
-            if dismiss_ended_dialog(hwnd, txt):
-                continue
-            if '救援依頼一覧' not in txt:
-                log('not list screen; wait', txt[:40].replace('\n', ' ')); time.sleep(rnd(0.5, 2.0)); continue
-            if CFG['raid'] not in txt:
-                # 更新ボタンだけ押しても設定3（ダーク等）のまま。設定4（シエテＨＬ）に切替える
-                log('list is not on 設定4 -> click 設定4')
-                if not click(hwnd, *CFG['preset4']):
-                    time.sleep(rnd(0.3, 0.8)); continue
-                time.sleep(rnd(1.0, 2.0))
-                txt = read_text(hwnd)
-                if CFG['raid'] not in txt:
-                    log('still not シエテＨＬ list -> retry')
-                    time.sleep(rnd(0.3, 0.8)); continue
-            old_txt = txt
-            click(hwnd, *CFG['list_refresh'])
-            # 固定 sleep 唔夠：列表 DOM 未更新就會拎住舊卡去撳（實測會彈「終了している」）
-            refreshed = False
-            dismissed = False
-            deadline = time.time() + 6.0
-            while time.time() < deadline:
-                time.sleep(rnd(0.3, 0.55))
-                txt = read_text(hwnd)
-                if dismiss_ended_dialog(hwnd, txt):
-                    dismissed = True
-                    break
-                if not txt:
-                    continue
-                if txt != old_txt:
-                    refreshed = True
-                    break
-            if dismissed:
-                continue
-            if not refreshed:
-                log('list not refreshed within 6s -> retry')
-                time.sleep(rnd(0.3, 0.8)); continue
-            time.sleep(rnd(0.35, 0.65))
-            img = grab(hwnd)
-            view = build_view(txt, img)
-            log('view', view)
-            cand = next((v for v in view if ok_cand(v)), None)
-            if not cand:
-                continue
-            if random.random() < 0.3:                 # 偶爾望多眼先決定
-                time.sleep(rnd(0.3, 1.0))
-            log('CANDIDATE', cand)
-            if not click(hwnd, CFG['candidate_hp_x'], cand['ym']):
-                time.sleep(rnd(0.3, 0.8)); continue
-            time.sleep(rnd(1.0, 2.0))
-            txt = read_text(hwnd)
-            if dismiss_ended_dialog(hwnd, txt):
-                continue
-            if 'サポーター' not in txt:
-                if ('参戦人数' in txt) or ('上限' in txt):
-                    log('limit dialog (after candidate) -> OK')
-                    click(hwnd, *CFG['dialog_limit_ok']); time.sleep(rnd(0.5, 1.5)); continue
-                time.sleep(rnd(0.5, 1.5)); txt = read_text(hwnd)
-                if dismiss_ended_dialog(hwnd, txt):
-                    continue
-                if 'サポーター' not in txt:
-                    log('party screen not reached -> retry'); continue
-            # サポーター画面 OK →（有時候）「パーティ編成変更」確認 → 戰鬥
-            # 實測 loading 中太早撳會被食咗：仲見到サポーター畫面就再撳
-            for _ in range(5):
-                if 'パーティ編成変更' in txt:
-                    log('party change confirm -> OK')
-                    click(hwnd, *CFG['party_change_ok'])
-                elif 'サポーター' in txt:
-                    click(hwnd, *CFG['party_confirm'])
-                else:
-                    break
-                time.sleep(rnd(1.0, 2.0))
-                txt = read_text(hwnd)
-                if dismiss_ended_dialog(hwnd, txt):
-                    break
-            if '終了しているマルチバトル' in txt:
-                continue
-            if ('サポーター' in txt) or ('パーティ編成変更' in txt):
-                log('party flow stuck -> bookmark 本返列表')
-                do_bookmark(hwnd); time.sleep(rnd(1.0, 2.0)); continue
-            if ('最大3つ' in txt) or ('最大３つ' in txt):
-                log('max3 dialog -> OK, rest 180s, bookmark 本')
-                click(hwnd, *CFG['dialog_max3_ok']); time.sleep(rnd(175, 200))
-                do_bookmark(hwnd); time.sleep(rnd(0.8, 2.0)); continue
-            if '参戦人数' in txt or '上限' in txt:
-                log('limit dialog -> dismiss'); click(hwnd, *CFG['dialog_limit_dismiss']); time.sleep(rnd(0.3, 1.2)); continue
-            reached = False
-            for j in range(40):
-                time.sleep(rnd(0.4, 1.0))
-                img = grab(hwnd)
-                if turn_sim(img) >= CFG['turn_ready_sim']:
-                    reached = True; break
-            if not reached:
-                log('battle screen not reached in 40s -> continue'); continue
-            log('TURN1 screen reached after', j + 1, 's')
-            press_f5(hwnd)
-            done = False
-            unknown_streak = 0
-            for k in range(200):
-                # 等 reload 完成：sim >= 0.85（1.0=TURN1, 0.915=TURN2），最多約 6 秒
-                sim = -1.0
-                for _ in range(20):
-                    time.sleep(rnd(0.2, 0.4))
-                    img = grab(hwnd)
-                    sim = turn_sim(img)
-                    if sim >= CFG['turn_changed_sim']:
-                        break
-                log('cycle', k, 'sim', round(sim, 3))
-                if sim < CFG['turn_changed_sim']:
-                    # 唔係 TURN 畫面：可能係勝利結算彈窗，或者重載緊
-                    txt = read_text(hwnd)
-                    if CFG['raid'] in txt and '救援依頼' in txt:
-                        log('back on list screen -> restart loop')
-                        done = True; break
-                    if 'バトルに勝利' in txt:
-                        log('victory dialog -> OK'); click(hwnd, *CFG['victory_ok']); time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
-                    if '獲得経験値' in txt:
-                        log('exp dialog -> OK'); click(hwnd, *CFG['exp_ok']); time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
-                    if 'ミッション達成' in txt:
-                        log('mission dialog -> 閉じる'); click(hwnd, *CFG['mission_close']); time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
-                    if ('救援依頼一覧へ' in txt) or ('QUEST RESULT' in txt):
-                        log('quest result -> 救援依頼一覧へ (UIA click)')
-                        click_name(hwnd, '救援依頼一覧へ')
-                        time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
-                    if 'トレジャーアビリティ' in txt:
-                        log('treasure dialog -> 閉じる'); click(hwnd, *CFG['treasure_close']); time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
-                    # 真・unknown：每個 streak 只留第一張現場圖，唔好每次覆寫
-                    if unknown_streak == 0:
-                        try: img.save(os.path.join(HERE, 'debug_lowsim.png'))
-                        except Exception: pass
-                    unknown_streak += 1
-                    log('unknown screen text', unknown_streak, txt[:90].replace('\n', ' '))
-                    if unknown_streak >= CFG['unknown_screen_limit']:
-                        log('！連續', unknown_streak, '次 unknown screen -> 放棄呢輪，返外層重試')
-                        break
-                    time.sleep(rnd(0.5, 1.5))
-                    continue
-                unknown_streak = 0
-                if sim < CFG['turn_ready_sim']:
-                    log('TURN changed -> bookmark 本')
-                    do_bookmark(hwnd); time.sleep(rnd(0.8, 2.0))
-                    done = True; break
-                time.sleep(rnd(0.7, 1.8))                # reload 後等 UI 穩定先撳 FULL
-                if random.random() < 0.04:                # 偶然猶豫
-                    d = rnd(0.3, 1.5); log('hesitate %.1fs' % d); time.sleep(d)
-                click(hwnd, *CFG['full_attack'])
-                # 實測：撳 FULL 後太快 F5 會打斷攻擊、回合卡返 TURN1。等佢自然轉回合先。
-                wait_until = time.time() + 45.0
-                changed = False
-                while time.time() < wait_until:
-                    time.sleep(rnd(0.4, 0.7))
-                    img = grab(hwnd)
-                    if turn_sim(img) < CFG['turn_ready_sim']:
-                        changed = True
-                        break
-                if not changed:
-                    log('still TURN1 after 45s -> F5 retry')
-                    press_f5(hwnd)
-            if not done:
-                log('turn change not detected -> restart outer loop')
-        except KeyboardInterrupt:
-            print('STOP'); break
-        except WindowLost as e:
-            log('！Chrome 視窗 handle 失效 -> 重新搵窗', repr(e))
-            time.sleep(rnd(0.3, 1.0))
-            hwnd = find_hwnd()
-        except Exception as e:
-            log('ERR', repr(e)); time.sleep(rnd(0.5, 2.0))
+    dpi_aware()
+    clock = BreakClock()
+    live = sys.argv[1:] == ["--siete"]
+    if live:
+        print("旧版七剑模式将使用当前队伍，可能消耗 EP 并造成账号限制。F8 停止。")
+    print("5 秒内切换到游戏窗口")
+    time.sleep(5)
+    clock.start()
+    try:
+        play(Desktop(Event().is_set, clock), live)
+    except (Unsafe, KeyboardInterrupt) as exc:
+        print("已停止", str(exc))
+        return 1
+    finally:
+        clock.pause()
+    return 0
 
-if __name__ == '__main__':
-    main()
+
+if __name__ == "__main__":
+    sys.exit(main())
