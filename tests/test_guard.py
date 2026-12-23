@@ -97,6 +97,8 @@ class Rules(TestCase):
             "",
             "CAPTCHA",
             "Access Verification",
+            "Enter the verification below.",
+            "Enter verification here",
             "画像認証",
             "Maintenance",
             "Verification required",
@@ -122,35 +124,126 @@ class Rules(TestCase):
         )
         self.assertEqual(uia_rows(TITLE + " 3/6", PROFILE), [])
 
-    def test_legacy(self):
-        self.assertFalse(gbf_auto.ok_cand({"count": 6, "hp": 100, "ym": 35}))
-        self.assertTrue(gbf_auto.ok_cand({"count": 5, "hp": 96, "ym": 35}))
-        self.assertEqual(
-            gbf_auto.parse_cards(
-                safe_text("シエテＨＬ 2/6 01:23:45\nExampleからの救援依頼")
-            ),
-            [{"count": 2, "time": "01:23:45"}],
-        )
-
-    def test_legacy_bookmark(self):
-        args = uia_args(987654, "bookmark")
+    def test_desk_reader_only(self):
+        args = uia_args(987654)
         self.assertEqual(args[args.index("-Hwnd") + 1], "987654")
-        self.assertEqual(args[args.index("-Action") + 1], "bookmark")
+        self.assertTrue(args[args.index("-File") + 1].endswith("raid_reader.ps1"))
+        self.assertNotIn("-Action", args)
         self.assertNotIn("Bypass", args)
         with self.assertRaises(Unsafe):
-            uia_args(0, "bookmark")
-        with patch(
-            "windows_local.subprocess.run",
-            return_value=subprocess.CompletedProcess([], 13, b""),
+            uia_args(0)
+        with (
+            patch(
+                "windows_local.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 13, b""),
+            ),
+            self.assertRaises(Unsafe),
         ):
-            with self.assertRaises(Unsafe):
-                uia(11, "bookmark")
+            uia(11)
 
-    def test_legacy_unknown(self):
-        io = FakeIO(["Unexpected page"], [Image.new("RGB", (598, 1004))])
-        with self.assertRaises(Unsafe):
-            gbf_auto.play(io, True)
-        self.assertEqual(io.clicked, [])
+    def test_desk_reader_verification(self):
+        with (
+            patch(
+                "windows_local.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, b"Access Verification"),
+            ),
+            self.assertRaises(Unsafe),
+        ):
+            uia(11)
+
+    def test_legacy_stops_before_initial_input(self):
+        for sample in (
+            "Unexpected page",
+            "画像認証",
+            "",
+            "救援依頼一覧 新着マルチ 救援検索 CAPTCHA",
+        ):
+            with (
+                self.subTest(sample=sample),
+                patch.object(gbf_auto, "find_hwnd", return_value=42),
+                patch.object(gbf_auto, "is_window", return_value=True),
+                patch.object(gbf_auto, "is_gbf_window", return_value=True),
+                patch.object(gbf_auto, "ensure_fg", return_value=True),
+                patch.object(gbf_auto, "read_text", return_value=sample),
+                patch.object(gbf_auto, "log"),
+                patch.object(
+                    gbf_auto, "ctrl_home", side_effect=KeyboardInterrupt
+                ) as key,
+                patch("sys.argv", ["gbf_auto.py"]),
+            ):
+                with self.assertRaises(gbf_auto.ManualCheck):
+                    gbf_auto.run()
+                key.assert_not_called()
+
+    def test_legacy_text_uses_stdout(self):
+        with (
+            patch.object(gbf_auto.os, "remove"),
+            patch.object(gbf_auto, "is_window", return_value=True),
+            patch.object(
+                gbf_auto.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, "救援依頼一覧".encode()
+                ),
+            ) as run,
+        ):
+            self.assertEqual(gbf_auto.checked_text(22), "救援依頼一覧")
+            self.assertNotIn("-OutFile", run.call_args.args[0])
+            self.assertEqual(run.call_args.args[0][-2:], ["-Hwnd", "22"])
+
+    def test_legacy_card_log_omits_player_name(self):
+        cards = [
+            {
+                "i": 2,
+                "name": "Private host",
+                "time": "01:00:00",
+                "hp": 75,
+                "count": 3,
+                "ym": 16,
+            }
+        ]
+        self.assertEqual(
+            gbf_auto.log_cards(cards), [{"i": 2, "hp": 75, "count": 3, "ym": 16}]
+        )
+
+    def test_legacy_read_failure_stops(self):
+        with (
+            patch.object(
+                gbf_auto,
+                "read_text",
+                side_effect=subprocess.TimeoutExpired("reader", 10),
+            ),
+            self.assertRaises(gbf_auto.ManualCheck),
+        ):
+            gbf_auto.checked_text(14)
+
+    def test_legacy_captcha_no_screenshot_by_default(self):
+        with patch.object(gbf_auto, "grab") as grab, patch.object(gbf_auto, "log"):
+            gbf_auto.handle_captcha_stop(42)
+            grab.assert_not_called()
+
+    def test_legacy_empty_page_blocks_input(self):
+        with (
+            patch.object(gbf_auto, "is_gbf_window", return_value=True),
+            patch.object(gbf_auto, "user32") as user32,
+            patch.object(gbf_auto, "read_text", return_value=""),
+        ):
+            user32.GetForegroundWindow.return_value = 42
+            with self.assertRaises(gbf_auto.ManualCheck):
+                gbf_auto.input_allowed(42)
+            user32.mouse_event.assert_not_called()
+            user32.keybd_event.assert_not_called()
+
+    def test_legacy_bookmark_bad_exit_code(self):
+        with (
+            patch.object(gbf_auto, "log"),
+            patch.object(
+                gbf_auto.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 1, b"BOOKMARK_INVOKED"),
+            ),
+        ):
+            self.assertFalse(gbf_auto.do_bookmark(22))
 
     def test_ties(self):
         a = [
@@ -214,7 +307,7 @@ class Samples(TestCase):
         return log
 
     def test_real_ocr(self):
-        cards, mode, p = scan(self.f, PROFILE)
+        cards, mode, _ = scan(self.f, PROFILE)
         self.assertEqual(mode, "Tesseract")
         self.assertEqual([c.count for c in cards], COUNTS)
         self.assertEqual([c.title for c in cards], [TITLE] * 5)
@@ -259,7 +352,7 @@ class Samples(TestCase):
         for scale in [0.8, 0.9, 1, 1.1, 1.25, 1.5, 2]:
             with self.subTest(scale=scale):
 
-                def placed(im):
+                def placed(im, scale=scale):
                     s = im.resize(
                         tuple(round(k * scale) for k in im.size),
                         Image.Resampling.LANCZOS,

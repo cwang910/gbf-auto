@@ -1,31 +1,39 @@
 @echo off
-setlocal
 chcp 65001 >nul
+title GBF 自動刷本
 cd /d "%~dp0"
-if exist "dist\RaidDesk\RaidDesk.exe" (
-  start "" "dist\RaidDesk\RaidDesk.exe"
-  exit /b 0
-)
-if not exist ".venv\Scripts\python.exe" (
-  where py >nul 2>nul
-  if errorlevel 1 (
-    python -m venv .venv
-  ) else (
-    py -3 -m venv .venv
+
+for %%F in ("gbf_auto.py" "uia.ps1" "ref_turn1.png") do (
+  if not exist "%%~F" (
+    echo Missing file: %%~F
+    pause
+    exit /b 1
   )
-  if errorlevel 1 goto fail
 )
-".venv\Scripts\python.exe" -c "import numpy, PIL, tkinter, tesserocr" >nul 2>nul
+
+set "PYCMD="
+if exist ".venv\Scripts\python.exe" set "PYCMD=.venv\Scripts\python.exe"
+if not defined PYCMD (
+  where py >nul 2>nul
+  if not errorlevel 1 set "PYCMD=py -3"
+)
+if not defined PYCMD (
+  where python >nul 2>nul
+  if not errorlevel 1 set "PYCMD=python"
+)
+if not defined PYCMD (
+  echo Python 3 was not found. Install it and add it to PATH.
+  pause
+  exit /b 1
+)
+
+%PYCMD% -c "import numpy, PIL" >nul 2>nul
 if errorlevel 1 (
-  ".venv\Scripts\python.exe" -m pip install -r requirements.txt
-  if errorlevel 1 goto fail
+  echo Missing dependencies. Run: python -m pip install Pillow numpy
+  pause
+  exit /b 1
 )
-".venv\Scripts\python.exe" prepare_ocr.py
-if errorlevel 1 goto fail
-".venv\Scripts\python.exe" raid_desk.py
-if errorlevel 1 goto fail
-exit /b 0
-:fail
-echo Raid Desk could not start. Check Python 3.10+ with Tk and the messages above.
+
+%PYCMD% "gbf_auto.py"
+echo.
 pause
-exit /b 1

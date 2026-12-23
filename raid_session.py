@@ -22,32 +22,32 @@ from raid_vision import (
 )
 
 BLOCK = re.compile(
-    r"captcha|access verification|access authentication|verify (?:that |your |you)|"
+    r"captcha|\bverification\b|access authentication|verify (?:that |your |you)|"
     r"security check|are you (?:a )?(?:human|robot)|enter (?:the )?(?:characters|code)|"
-    r"anti[- ]?bot|unusual activity|authentication required|verification (?:required|code)|"
+    r"anti[- ]?bot|unusual activity|authentication required|"
     r"account suspended|restricted access|access denied|service unavailable|maintenance|"
     r"認証|不正な|制限されています|画像の文字|アクセス制限|メンテナンス|"
     r"验证码|驗證碼|安全验证|人機驗證|登入驗證|访问验证",
-    re.I,
+    re.IGNORECASE,
 )
 PROBLEM = re.compile(
     r"raid (?:is |has )?(?:full|ended)|battle (?:has |is )?(?:ended|full)|"
     r"participant limit|maximum number|not enough AP|insufficient AP|"
     r"not enough (?:raid )?points|connection error|an error (?:has )?occurred|"
     r"参戦人数.{0,10}上限|終了しているマルチバトル|接続エラー|最大3つ",
-    re.I,
+    re.IGNORECASE,
 )
 
 
 EP_MANUAL = re.compile(
     r"not enough EP|insufficient EP|EPが不足|use (?:a |an )?(?:soul balm|soul berry)|"
     r"(?:restore|refill) (?:your )?EP\s*\?|EPを回復しますか",
-    re.I,
+    re.IGNORECASE,
 )
 EP_NOTICE = re.compile(
     r"auto[ -]?(?:refill|restore|recovery)|(?:EP|points).{0,32}(?:automatically|auto[ -]?refilled)|"
     r"automatically (?:restore|refill)|EP自動回復|EPを自動",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -78,12 +78,12 @@ def is_finder(text):
 def is_party(text):
     return (
         not is_finder(text)
-        and re.search(r"\bOK\b", text, re.I)
+        and re.search(r"\bOK\b", text, re.IGNORECASE)
         and "cancel" in text.casefold()
         and re.search(
             r"auto select|party|arcane field|support summon|drop items|summon|set [ab]",
             text,
-            re.I,
+            re.IGNORECASE,
         )
     )
 
@@ -91,7 +91,9 @@ def is_party(text):
 def is_battle(text):
     return bool(
         re.search(
-            r"\b(?:TURN\s*\d+|Battle Menu|Attack|Full Auto)\b|攻撃|奥義温存", text, re.I
+            r"\b(?:TURN\s*\d+|Battle Menu|Attack|Full Auto)\b|攻撃|奥義温存",
+            text,
+            re.IGNORECASE,
         )
     )
 
@@ -109,7 +111,7 @@ class BreakClock:
         low=15,
         high=45,
         now=time.monotonic,
-        choose=random.SystemRandom().randint,
+        choose=random.randint,
     ):
         if not 1 <= minutes <= 600 or not 1 <= low <= high <= 240:
             raise ValueError(
@@ -155,7 +157,7 @@ class BreakClock:
         if self.since is not None and self.elapsed() >= self.limit:
             self.rest()
         if self.until is not None:
-            raise Resting("本次休息 %d 分钟，结束后请手动重新开始" % self.last_minutes)
+            raise Resting(f"本次休息 {self.last_minutes} 分钟，结束后请手动重新开始")
 
 
 @dataclass
@@ -244,7 +246,7 @@ def run_session(io, options, emit, now=time.monotonic):
             latest, profile
         ):
             raise Unsafe("参战人数已变化，未点击")
-        emit("选择第 %d 行，等待参战确认" % hit.index)
+        emit(f"选择第 {hit.index} 行，等待参战确认")
         io.click(hit.point, image2)
         deadline = now() + 18
         while True:
@@ -291,7 +293,9 @@ def run_session(io, options, emit, now=time.monotonic):
             if not (
                 is_battle(state)
                 or re.search(
-                    r"quest result|victory|exp gained|loading|honor gained", state, re.I
+                    r"quest result|victory|exp gained|loading|honor gained",
+                    state,
+                    re.IGNORECASE,
                 )
             ):
                 raise Unsafe("未知页面，已停止等待")

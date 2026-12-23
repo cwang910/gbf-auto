@@ -16,10 +16,10 @@ from raid_session import safe_text
 from raid_vision import ROOT, Unsafe
 
 
-def uia_args(hwnd, action="text", name=""):
-    if not hwnd or action not in ("text", "bookmark", "clickname"):
-        raise Unsafe("需要指定浏览器窗口和动作")
-    command = [
+def uia_args(hwnd):
+    if not hwnd:
+        raise Unsafe("需要指定浏览器窗口")
+    return [
         str(
             Path(os.environ.get("SystemRoot", "C:/Windows"))
             / "System32"
@@ -30,21 +30,17 @@ def uia_args(hwnd, action="text", name=""):
         "-NoProfile",
         "-NonInteractive",
         "-File",
-        str(ROOT / "uia.ps1"),
-        "-Action",
-        action,
+        str(ROOT / "raid_reader.ps1"),
         "-Hwnd",
         str(int(hwnd)),
     ]
-    if name:
-        command += ["-ButtonName", name]
-    return command
 
 
-def uia(hwnd, action="text", name=""):
+def uia(hwnd):
     try:
         result = subprocess.run(
-            uia_args(hwnd, action, name),
+            uia_args(hwnd),
+            check=False,
             timeout=8,
             capture_output=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -56,10 +52,6 @@ def uia(hwnd, action="text", name=""):
             12: "找不到唯一的 Chrome 文档",
             13: "不能确认官方游戏网址",
             14: "Chrome 没有提供可读文字",
-            15: "页面需要人工检查",
-            17: "找不到唯一按钮",
-            18: "书签位置不正确",
-            19: "窗口失焦",
             20: "Windows UI Automation 不可用",
         }
         raise Unsafe(
@@ -68,12 +60,7 @@ def uia(hwnd, action="text", name=""):
             )
             + f" ({result.returncode})"
         )
-    text = result.stdout.decode("utf-8", errors="strict")
-    if action == "text":
-        return safe_text(text)
-    if text.strip() != "OK":
-        raise Unsafe("未确认按钮操作结果")
-    return True
+    return safe_text(result.stdout.decode("utf-8", errors="strict"))
 
 
 def dpi_aware():

@@ -10,6 +10,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -142,7 +143,7 @@ def normalize(im, kind="list"):
                 if m[a : a + 2, 28:160].max(0).mean() > 0.67
                 and np.asarray(col)[a + 12 : a + 75, 436:457, 2].mean() > 145
             ]
-            if not rows or any(y - x < 93 for x, y in zip(rows, rows[1:])):
+            if not rows or any(y - x < 93 for x, y in pairwise(rows)):
                 continue
         else:
             edges = [
@@ -291,7 +292,20 @@ def read_column(panel, box, digits=False):
     rows = [[] for _ in panel.anchors]
     for token in csv.DictReader(
         io.StringIO(raw),
-        fieldnames="level page block para line word left top width height conf text".split(),
+        fieldnames=[
+            "level",
+            "page",
+            "block",
+            "para",
+            "line",
+            "word",
+            "left",
+            "top",
+            "width",
+            "height",
+            "conf",
+            "text",
+        ],
         delimiter="\t",
         quoting=csv.QUOTE_NONE,
     ):
@@ -325,7 +339,7 @@ class Card:
 
 def uia_rows(text, profile):
     normalized = unicodedata.normalize("NFKC", text)
-    pattern = re.compile(re.escape(profile["title"]), re.I)
+    pattern = re.compile(re.escape(profile["title"]), re.IGNORECASE)
     sections = pattern.split(normalized)[1:]
     result = []
     for section in sections:

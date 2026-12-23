@@ -2,11 +2,14 @@ __pycache__/
 *.log
 run_out*.txt
 debug_*.png
+captcha_stop.png
 _text.tmp
 _t.txt
 131462
+_layout.tmp
 
 .venv/
+.raid-venv/
 dist/
 build/
 *.spec

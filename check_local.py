@@ -28,7 +28,7 @@ def main():
         cmd = (
             "$e=$null; $t=$null; "
             "[void][System.Management.Automation.Language.Parser]::ParseFile("
-            "(Resolve-Path -LiteralPath 'uia.ps1').Path,[ref]$t,[ref]$e);"
+            "(Resolve-Path -LiteralPath 'raid_reader.ps1').Path,[ref]$t,[ref]$e);"
             "if ($e.Count) {exit 1}; Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop;"
             "Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop;"
             "Write-Output ('PowerShell policy: '+ (Get-ExecutionPolicy))"

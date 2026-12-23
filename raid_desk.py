@@ -282,6 +282,8 @@ class Desk:
             self.begin("join")
 
     def begin(self, kind, path=None):
+        from tkinter import TclError
+
         if self.thread or self.clock.left() > 0:
             return
         try:
@@ -289,7 +291,7 @@ class Desk:
             mins = self.minutes.get()
             if not 0 <= hp <= 100 or not 1 <= mins <= 600:
                 raise ValueError
-        except Exception:
+        except (TclError, ValueError, OverflowError):
             self.status.set("血量请输入 0 至 100，运行分钟请输入 1 至 600")
             return
         self.clock.limit = mins * 60
@@ -335,7 +337,7 @@ class Desk:
             run_session(io, options, emit)
         except Unsafe as e:
             emit("已停止 · " + str(e))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - stop the worker and keep private page data out of the UI
             emit(f"已停止 · {type(e).__name__}，未重试")
         finally:
             if kind in ("join", "timer"):
