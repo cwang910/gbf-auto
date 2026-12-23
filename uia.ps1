@@ -1,4 +1,4 @@
-param([string]$Action = "text", [string]$OutFile = "", [long]$Hwnd = 0)
+﻿param([string]$Action = "text", [string]$OutFile = "", [long]$Hwnd = 0)
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 if ($Hwnd -ne 0) {

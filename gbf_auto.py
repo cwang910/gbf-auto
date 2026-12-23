@@ -53,6 +53,23 @@ class WindowLost(Exception):
     """Chrome 視窗失效；由 main 外層 loop 重新搵窗。"""
 
 
+def window_title(hwnd):
+    n = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value
+
+
+def is_gbf_window(hwnd):
+    """仲係 GBF 嘅 Chrome 標籤頁（換咗 tab 標題會變，唔可以只靠 hwnd）。"""
+    return is_window(hwnd) and all(s in window_title(hwnd) for s in CFG['window_title'])
+
+
+def is_list_screen(txt):
+    """真・救援一覧：要有兩個搜尋 tab；『救援依頼一覧へ』按鈕唔算。"""
+    return all(s in txt for s in ('救援依頼一覧', '新着マルチ', '救援検索'))
+
+
 def log(*a):
     line = time.strftime('%H:%M:%S') + ' ' + ' '.join(str(x) for x in a)
     print(line, flush=True)
@@ -167,11 +184,28 @@ def on_screen(x, y):
     vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
     return vx <= x < vx + vw and vy <= y < vy + vh
 
+def input_allowed(hwnd, target=None):
+    """送 input 前最後一關：GBF tab、有 foreground、cursor 冇被搶走。"""
+    if not is_gbf_window(hwnd):
+        return False
+    if user32.GetForegroundWindow() != hwnd:
+        return False
+    if target is not None:
+        cx, cy = cursor_pos()
+        if abs(cx - target[0]) > 4 or abs(cy - target[1]) > 4:
+            return False
+        if not on_screen(cx, cy):
+            return False
+    return True
+
 def click(hwnd, x, y, jit=4):
     if not is_window(hwnd):
         raise WindowLost('click: hwnd %r 已失效' % (hwnd,))
     if not ensure_fg(hwnd):
         log('！foreground 唔係 GBF -> 唔撳，等一等')
+        return False
+    if not is_gbf_window(hwnd):
+        log('！而家唔係 GBF 標籤頁 -> 唔撳')
         return False
     r = get_rect(hwnd)
     bx0, by0, bx1, by1 = page_bounds(hwnd)
@@ -182,8 +216,8 @@ def click(hwnd, x, y, jit=4):
         return False
     human_move(tx, ty, hwnd)
     time.sleep(rnd(0.05, 0.20))                  # 到埗後停一停
-    if user32.GetForegroundWindow() != hwnd:      # 中途被搶 focus → 唔好撳落去
-        log('！foreground 中途變咗 -> 唔撳')
+    if not input_allowed(hwnd, (tx, ty)):         # focus／tab／cursor 中途變咗 → 唔好撳
+        log('！foreground／GBF 標籤頁變咗，或者 mouse 唔喺目標 -> 唔撳')
         return False
     user32.mouse_event(0x0002, 0, 0, 0, 0)
     time.sleep(rnd(0.03, 0.08))                  # 按壓時間
@@ -198,8 +232,8 @@ def press_f5(hwnd):
         log('！foreground 唔係 GBF -> 唔送 F5')
         return False
     time.sleep(rnd(0.02, 0.15))
-    if user32.GetForegroundWindow() != hwnd:
-        log('！foreground 中途變咗 -> 唔送 F5')
+    if not input_allowed(hwnd):
+        log('！foreground／GBF 標籤頁中途變咗 -> 唔送 F5')
         return False
     if random.random() < 0.15:                   # 15% 改用 Ctrl+R 重整
         user32.keybd_event(0x11, 0, 0, 0)
@@ -220,7 +254,7 @@ def ctrl_home(hwnd):
     if not ensure_fg(hwnd):
         log('！foreground 唔係 GBF -> 唔送 Ctrl+Home')
         return False
-    if user32.GetForegroundWindow() != hwnd:
+    if not input_allowed(hwnd):
         return False
     user32.keybd_event(0x11, 0, 0, 0)
     user32.keybd_event(0x24, 0, 0, 0)
@@ -229,7 +263,7 @@ def ctrl_home(hwnd):
     return True
 
 def ensure_fg(hwnd):
-    if not is_window(hwnd):
+    if not is_window(hwnd) or not is_gbf_window(hwnd):
         return False
     if user32.GetForegroundWindow() == hwnd:
         return True
@@ -250,12 +284,13 @@ def read_text(hwnd=None):
         os.remove(TMP)
     except FileNotFoundError:
         pass
-    args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA, 'text', TMP]
-    if hwnd: args.append(str(hwnd))
-    r = subprocess.run(args,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA,
+            '-Action', 'text', '-OutFile', TMP]
+    if hwnd: args += ['-Hwnd', str(hwnd)]
+    r = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
     if r.returncode != 0:
-        log('read_text failed rc', r.returncode)
+        err = (r.stderr or b'').decode('utf-8', 'replace').strip().replace('\r', ' ').replace('\n', ' ')
+        log('read_text failed rc', r.returncode, err[-300:])
         return ''
     try:
         with open(TMP, 'r', encoding='utf-8', errors='ignore') as f:
@@ -264,14 +299,19 @@ def read_text(hwnd=None):
         log('read_text failed: no TMP')
         return ''
 
+
 def parse_cards(txt):
+    # 每個 シエテＨＬ 出現位置 = 榜上第 i 張卡；解析失敗都要保留格仔，否則之後嘅卡會配錯血條
     out = []
     for p in txt.split(CFG['raid'])[1:]:
         m = re.search(r'(\d)/6[\s\S]*?(\d{2}:\d{2}:\d{2})[\s\S]*?([^\n\r]+?)からの救援依頼', p)
         if m:
             name = m.group(3).replace('\ufffc', '').strip()
             out.append({'count': int(m.group(1)), 'time': m.group(2), 'name': name})
+        else:
+            out.append(None)
     return out
+
 
 def hp_slots(img):
     arr = np.asarray(img.convert('RGB')).astype(np.int32)
@@ -315,27 +355,59 @@ def ok_cand(v):
     if hp is None or ym is None:
         return False
     n = v['count']
+    if n <= 0 or n >= 6:          # 0 或 6/6 滿員都唔撳
+        return False
     for max_n, min_hp in CFG['hp_thresholds']:
         if n <= max_n:
             return hp >= min_hp
     return hp >= CFG['hp_thresholds'][-1][1]
 
 def do_bookmark(hwnd=None):
-    args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA, 'bookmark']
-    if hwnd: args.append(str(hwnd))
-    subprocess.run(args,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA,
+            '-Action', 'bookmark']
+    if hwnd: args += ['-Hwnd', str(hwnd)]
+    try:
+        r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    except Exception as e:
+        log('do_bookmark ERR', repr(e))
+        return False
+    if b'BOOKMARK_INVOKED' in (r.stdout or b'').replace(b'\x00', b''):
+        return True
+    err = (r.stderr or b'').decode('utf-8', 'replace').strip().replace('\r', ' ').replace('\n', ' ')
+    log('do_bookmark failed rc', r.returncode, err[-200:])
+    return False
+
+def return_to_list(hwnd, tries=3):
+    """撳『本』書籤返列表，再用頁面特有 tab 確認真係返到。"""
+    for attempt in range(tries):
+        if do_bookmark(hwnd):
+            time.sleep(rnd(0.8, 1.6))
+            txt = read_text(hwnd)
+            if is_list_screen(txt):
+                log('bookmark returned to list (attempt %d)' % (attempt + 1))
+                return True
+            log('bookmark invoked but list screen not confirmed', txt[:60].replace('\n', ' '))
+        else:
+            log('bookmark failed (attempt %d)' % (attempt + 1))
+        time.sleep(rnd(0.5, 1.0))
+    log('！書籤返列表失敗')
+    return False
 
 def click_name(hwnd, name):
     """用 UIA 搵同名 Button 直接 Invoke（唔靠座標，版面變咗都啱）。"""
     try:
         r = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA,
-                            'clickname', name, str(hwnd)],
-                           capture_output=True, text=True, timeout=30)
-        return 'CLICKED' in (r.stdout or '')
+                            '-Action', 'clickname', '-OutFile', name, '-Hwnd', str(hwnd)],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        if b'CLICKED' in (r.stdout or b'').replace(b'\x00', b''):
+            return True
+        err = (r.stderr or b'').decode('utf-8', 'replace').strip()
+        log('click_name failed', name, r.returncode, err[-200:])
+        return False
     except Exception as e:
         log('click_name ERR', repr(e))
         return False
+
 
 def dismiss_ended_dialog(hwnd, txt):
     """列表資料過時：撳中已完結 raid 會彈確認框，撳 OK 再返外層更新。"""
@@ -349,10 +421,15 @@ def dismiss_ended_dialog(hwnd, txt):
 def build_view(txt, img):
     cards = parse_cards(txt)
     hp = hp_slots(img)
-    return [{'i': i, 'count': c['count'], 'time': c['time'], 'name': c['name'],
-             'hp': hp[i][1] if i < len(hp) and hp[i] else None,
-             'ym': hp[i][0] if i < len(hp) and hp[i] else None}
-            for i, c in enumerate(cards[:4])]
+    view = []
+    for i, c in enumerate(cards[:4]):
+        if c is None:
+            continue
+        view.append({'i': i, 'count': c['count'], 'time': c['time'], 'name': c['name'],
+                     'hp': hp[i][1] if i < len(hp) and hp[i] else None,
+                     'ym': hp[i][0] if i < len(hp) and hp[i] else None})
+    return view
+
 
 def main():
     dry = '--dry' in sys.argv
@@ -375,6 +452,9 @@ def main():
                     time.sleep(1.0); continue
                 log('window re-bound', hwnd, '->', new)
                 hwnd = new; fg_fails = 0
+            if not is_gbf_window(hwnd):
+                log('！而家 Chrome 係其他標籤頁 -> 暫停，等切返 GBF')
+                time.sleep(rnd(0.5, 1.5)); continue
             if not ensure_fg(hwnd):
                 fg_fails += 1
                 log('！GBF 唔係 foreground -> 唔送任何輸入，等一等', fg_fails)
@@ -392,7 +472,7 @@ def main():
             txt = read_text(hwnd)
             if dismiss_ended_dialog(hwnd, txt):
                 continue
-            if '救援依頼一覧' not in txt:
+            if not is_list_screen(txt):
                 log('not list screen; wait', txt[:40].replace('\n', ' ')); time.sleep(rnd(0.5, 2.0)); continue
             if CFG['raid'] not in txt:
                 # 更新ボタンだけ押しても設定3（ダーク等）のまま。設定4（シエテＨＬ）に切替える
@@ -469,11 +549,11 @@ def main():
                 continue
             if ('サポーター' in txt) or ('パーティ編成変更' in txt):
                 log('party flow stuck -> bookmark 本返列表')
-                do_bookmark(hwnd); time.sleep(rnd(1.0, 2.0)); continue
+                return_to_list(hwnd); continue
             if ('最大3つ' in txt) or ('最大３つ' in txt):
                 log('max3 dialog -> OK, rest 180s, bookmark 本')
                 click(hwnd, *CFG['dialog_max3_ok']); time.sleep(rnd(175, 200))
-                do_bookmark(hwnd); time.sleep(rnd(0.8, 2.0)); continue
+                return_to_list(hwnd); continue
             if '参戦人数' in txt or '上限' in txt:
                 log('limit dialog -> dismiss'); click(hwnd, *CFG['dialog_limit_dismiss']); time.sleep(rnd(0.3, 1.2)); continue
             reached = False
@@ -501,9 +581,8 @@ def main():
                 if sim < CFG['turn_changed_sim']:
                     # 唔係 TURN 畫面：可能係勝利結算彈窗，或者重載緊
                     txt = read_text(hwnd)
-                    if CFG['raid'] in txt and '救援依頼' in txt:
-                        log('back on list screen -> restart loop')
-                        done = True; break
+                    if dismiss_ended_dialog(hwnd, txt):
+                        unknown_streak = 0; continue
                     if 'バトルに勝利' in txt:
                         log('victory dialog -> OK'); click(hwnd, *CFG['victory_ok']); time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
                     if '獲得経験値' in txt:
@@ -516,6 +595,9 @@ def main():
                         time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
                     if 'トレジャーアビリティ' in txt:
                         log('treasure dialog -> 閉じる'); click(hwnd, *CFG['treasure_close']); time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
+                    if is_list_screen(txt):
+                        log('back on list screen -> restart loop')
+                        done = True; break
                     # 真・unknown：每個 streak 只留第一張現場圖，唔好每次覆寫
                     if unknown_streak == 0:
                         try: img.save(os.path.join(HERE, 'debug_lowsim.png'))
@@ -523,14 +605,14 @@ def main():
                     unknown_streak += 1
                     log('unknown screen text', unknown_streak, txt[:90].replace('\n', ' '))
                     if unknown_streak >= CFG['unknown_screen_limit']:
-                        log('！連續', unknown_streak, '次 unknown screen -> 放棄呢輪，返外層重試')
-                        break
+                        log('！連續', unknown_streak, '次 unknown screen -> 停止，唔再送輸入，請人手處理')
+                        return
                     time.sleep(rnd(0.5, 1.5))
                     continue
                 unknown_streak = 0
                 if sim < CFG['turn_ready_sim']:
                     log('TURN changed -> bookmark 本')
-                    do_bookmark(hwnd); time.sleep(rnd(0.8, 2.0))
+                    return_to_list(hwnd)
                     done = True; break
                 time.sleep(rnd(0.7, 1.8))                # reload 後等 UI 穩定先撳 FULL
                 if random.random() < 0.04:                # 偶然猶豫
