@@ -42,6 +42,37 @@ class CandidateTests(unittest.TestCase):
 
 
 class TextMappingTests(unittest.TestCase):
+    def test_max3_dialog_is_recognised(self):
+        self.assertTrue(g.is_max3_dialog('マルチバトル\n救援できるマルチバトルは最大3つまでです。\nOK'))
+        self.assertTrue(g.is_max3_dialog('救援できるマルチバトルは最大３つまでです。'))
+        self.assertFalse(g.is_max3_dialog('救援依頼一覧\n新着マルチ\n救援検索'))
+        self.assertFalse(g.is_max3_dialog(''))
+
+    def test_max3_dialog_stops_and_rests_before_returning_to_list(self):
+        order = []
+        txt = 'マルチバトル\n救援できるマルチバトルは最大3つまでです。\nOK'
+        with mock.patch.object(g, 'log'), \
+             mock.patch.object(g, 'click', side_effect=lambda *a: order.append(('click',) + a)) as click, \
+             mock.patch.object(g.time, 'sleep', side_effect=lambda s: order.append(('sleep', s))) as sleep, \
+             mock.patch.object(g, 'return_to_list', side_effect=lambda *a: order.append(('bookmark',) + a)) as back:
+            self.assertTrue(g.dismiss_max3_dialog(123, txt))
+        click.assert_called_once_with(123, *g.CFG['dialog_max3_ok'])
+        back.assert_called_once_with(123)
+        lo, hi = g.CFG['max3_rest']
+        self.assertTrue(lo <= sleep.call_args.args[0] <= hi)
+        self.assertEqual(order[0][0], 'click')       # OK 先撳
+        self.assertEqual(order[1][0], 'sleep')       # 然後休息
+        self.assertEqual(order[2][0], 'bookmark')    # 最後返列表
+
+    def test_max3_dialog_ignores_unrelated_text(self):
+        with mock.patch.object(g, 'click') as click, \
+             mock.patch.object(g.time, 'sleep') as sleep, \
+             mock.patch.object(g, 'return_to_list') as back:
+            self.assertFalse(g.dismiss_max3_dialog(123, '救援依頼一覧\n新着マルチ\n救援検索'))
+        click.assert_not_called()
+        sleep.assert_not_called()
+        back.assert_not_called()
+
     def test_parse_cards_keeps_original_slot_index(self):
         txt = (
             'シエテＨＬ\n1/6\n00:30:00\nalphaからの救援依頼\n'

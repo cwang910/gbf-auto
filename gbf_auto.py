@@ -36,6 +36,7 @@ CFG = {
     'party_confirm': (372, 800),     # 編成畫面：OK
     'party_change_ok': (369, 613),   # パーティ編成変更 confirm OK
     'dialog_max3_ok': (272, 615),    # 「最大3つ」OK
+    'max3_rest': (175.0, 200.0),     # 見到「最大3つ」上限提示後休息幾秒先再做
     'dialog_limit_dismiss': (272, 615),  # 一般「参戦人数上限」彈窗
     'victory_ok': (272, 545),        # バトルに勝利 OK
     'exp_ok': (270, 675),            # 獲得経験値 OK
@@ -501,6 +502,28 @@ def dismiss_ended_dialog(hwnd, txt):
     time.sleep(rnd(0.4, 0.9))
     return True
 
+
+def is_max3_dialog(txt):
+    """「救援できるマルチバトルは最大3つまでです。」＝同時受注 3 件嘅上限提示。"""
+    t = txt or ''
+    return ('最大3つ' in t) or ('最大３つ' in t)
+
+
+def dismiss_max3_dialog(hwnd, txt):
+    """受注上限：撳 OK、休息一輪，再用書籤返列表。回 True 代表已處理，呼叫者要 continue。
+
+    呢個彈窗會冚住救援一覧，令列表文字唔會再更新；一定要喺讀到嘅第一時間處理，
+    唔可以等流程行到揀卡之後先認。
+    """
+    if not is_max3_dialog(txt):
+        return False
+    rest = rnd(*CFG['max3_rest'])
+    log('max3 dialog -> OK, rest %.0fs, bookmark 本' % rest)
+    click(hwnd, *CFG['dialog_max3_ok'])
+    time.sleep(rest)
+    return_to_list(hwnd)
+    return True
+
 def build_view(txt, img, layout, win_top):
     """用 UIA 的 countdown y 對返 HP 條，唔再靠固定 4 個 slot 或 enumerate 次序。"""
     cards = parse_cards(txt)
@@ -640,6 +663,8 @@ def main():
             txt = read_text(hwnd)
             if dismiss_ended_dialog(hwnd, txt):
                 continue
+            if dismiss_max3_dialog(hwnd, txt):
+                continue
             if not is_list_screen(txt):
                 non_list_streak += 1
                 log('not list screen; wait', non_list_streak, txt[:40].replace('\n', ' '))
@@ -672,6 +697,10 @@ def main():
                 if dismiss_ended_dialog(hwnd, txt):
                     dismissed = True
                     break
+                if is_max3_dialog(txt):          # 彈窗冚住列表：唔會再刷新，即刻處理
+                    dismiss_max3_dialog(hwnd, txt)
+                    dismissed = True
+                    break
                 if not txt:
                     continue
                 if txt != old_txt:
@@ -693,12 +722,16 @@ def main():
             txt = read_text(hwnd)
             if dismiss_ended_dialog(hwnd, txt):
                 continue
+            if dismiss_max3_dialog(hwnd, txt):
+                continue
             if 'サポーター' not in txt:
                 if ('参戦人数' in txt) or ('上限' in txt):
                     log('limit dialog (after candidate) -> OK')
                     click(hwnd, *CFG['dialog_limit_ok']); time.sleep(rnd(0.5, 1.5)); continue
                 time.sleep(rnd(0.5, 1.5)); txt = read_text(hwnd)
                 if dismiss_ended_dialog(hwnd, txt):
+                    continue
+                if dismiss_max3_dialog(hwnd, txt):
                     continue
                 if 'サポーター' not in txt:
                     log('party screen not reached -> retry'); continue
@@ -716,15 +749,16 @@ def main():
                 txt = read_text(hwnd)
                 if dismiss_ended_dialog(hwnd, txt):
                     break
+                if is_max3_dialog(txt):
+                    dismiss_max3_dialog(hwnd, txt)
+                    break
             if '終了しているマルチバトル' in txt:
                 continue
             if ('サポーター' in txt) or ('パーティ編成変更' in txt):
                 log('party flow stuck -> bookmark 本返列表')
                 return_to_list(hwnd); continue
-            if ('最大3つ' in txt) or ('最大３つ' in txt):
-                log('max3 dialog -> OK, rest 180s, bookmark 本')
-                click(hwnd, *CFG['dialog_max3_ok']); time.sleep(rnd(175, 200))
-                return_to_list(hwnd); continue
+            if dismiss_max3_dialog(hwnd, txt):
+                continue
             if '参戦人数' in txt or '上限' in txt:
                 log('limit dialog -> dismiss'); click(hwnd, *CFG['dialog_limit_dismiss']); time.sleep(rnd(0.3, 1.2)); continue
             reached = False
@@ -753,6 +787,9 @@ def main():
                     # 唔係 TURN 畫面：可能係勝利結算彈窗，或者重載緊
                     txt = read_text(hwnd)
                     if dismiss_ended_dialog(hwnd, txt):
+                        unknown_streak = 0; continue
+                    if is_max3_dialog(txt):
+                        dismiss_max3_dialog(hwnd, txt)
                         unknown_streak = 0; continue
                     if 'バトルに勝利' in txt:
                         log('victory dialog -> OK'); click(hwnd, *CFG['victory_ok']); time.sleep(rnd(2.0, 3.0)); unknown_streak = 0; continue
