@@ -18,6 +18,8 @@ CFG = {
     # (人數上限, 最低 HP%)；人數越少越可以接受低血線
     'hp_thresholds': ((2, 50), (4, 70), (99, 90)),
     'unknown_screen_limit': 15,      # 連續 unknown screen 幾次就放棄呢輪
+    'captcha_markers': ('access verification', 'enter the verification below',
+                        'enter verification here', 'captcha'),
     'turn_ready_sim': 0.95,          # TURN1 入場門檻（改版面／縮放要重新校）
     'turn_changed_sim': 0.85,        # 低過呢個值就當唔係 TURN 畫面
     'page_top': 110,                 # 視窗頂到網頁內容嘅 offset
@@ -56,6 +58,10 @@ class WindowLost(Exception):
     """Chrome 視窗失效；由 main 外層 loop 重新搵窗。"""
 
 
+class CaptchaDetected(Exception):
+    """Access Verification 出現：一定要即刻停 input，交返人手。"""
+
+
 def window_title(hwnd):
     n = user32.GetWindowTextLengthW(hwnd)
     buf = ctypes.create_unicode_buffer(n + 1)
@@ -71,6 +77,21 @@ def is_gbf_window(hwnd):
 def is_list_screen(txt):
     """真・救援一覧：要有兩個搜尋 tab；『救援依頼一覧へ』按鈕唔算。"""
     return all(s in txt for s in ('救援依頼一覧', '新着マルチ', '救援検索'))
+
+
+def captcha_present(txt):
+    t = (txt or '').lower()
+    return any(m in t for m in CFG['captcha_markers'])
+
+
+def handle_captcha_stop(hwnd):
+    """CAPTCHA 出現：儲存現場截圖、log，立即停止所有輸入。"""
+    log('！！！ CAPTCHA / Access Verification 出現 -> 立即停止，唔會再送任何輸入。請人手完成驗證，之後自行重新啟動。')
+    try:
+        grab(hwnd).save(os.path.join(HERE, 'captcha_stop.png'))
+        log('captcha screenshot saved: captcha_stop.png')
+    except Exception as e:
+        log('captcha screenshot failed', repr(e))
 
 
 def log(*a):
@@ -189,17 +210,24 @@ def on_screen(x, y):
 
 def input_allowed(hwnd, target=None):
     """送 input 前最後一關：GBF tab、有 foreground、cursor 冇被搶走。"""
-    if not is_gbf_window(hwnd):
-        return False
-    if user32.GetForegroundWindow() != hwnd:
-        return False
-    if target is not None:
-        cx, cy = cursor_pos()
-        if abs(cx - target[0]) > 4 or abs(cy - target[1]) > 4:
+    def state_ok():
+        if not is_gbf_window(hwnd):
             return False
-        if not on_screen(cx, cy):
+        if user32.GetForegroundWindow() != hwnd:
             return False
-    return True
+        if target is not None:
+            cx, cy = cursor_pos()
+            if abs(cx - target[0]) > 4 or abs(cy - target[1]) > 4:
+                return False
+            if not on_screen(cx, cy):
+                return False
+        return True
+
+    if not state_ok():
+        return False
+    # 最後用 UIA 讀一次：如果頁面已經係 Access Verification，read_text 會 raise CaptchaDetected
+    read_text(hwnd)
+    return state_ok()   # read_text 用咗時間，讀完再確認 window／cursor 冇變
 
 def click(hwnd, x, y, jit=4):
     if not is_window(hwnd):
@@ -297,10 +325,13 @@ def read_text(hwnd=None):
         return ''
     try:
         with open(TMP, 'r', encoding='utf-8', errors='ignore') as f:
-            return f.read()
+            txt = f.read()
     except FileNotFoundError:
         log('read_text failed: no TMP')
         return ''
+    if captcha_present(txt):
+        raise CaptchaDetected('Access Verification')
+    return txt
 
 
 
@@ -526,11 +557,14 @@ def main():
         print('Chrome GBF window not found'); return
     log('window', hwnd)
     if dry:
-        txt = read_text(hwnd); img = grab(hwnd)
-        win_top = get_rect(hwnd).top
-        layout = read_layout(hwnd)
-        log('textlen', len(txt)); log('view', build_view(txt, img, layout, win_top))
-        log('turn_sim', round(turn_sim(img), 3))   # TURN1 畫面上應該接近 1.0
+        try:
+            txt = read_text(hwnd); img = grab(hwnd)
+            win_top = get_rect(hwnd).top
+            layout = read_layout(hwnd)
+            log('textlen', len(txt)); log('view', build_view(txt, img, layout, win_top))
+            log('turn_sim', round(turn_sim(img), 3))   # TURN1 畫面上應該接近 1.0
+        except CaptchaDetected:
+            handle_captcha_stop(hwnd)
         return
     fg_fails = 0
     while True:
@@ -543,6 +577,7 @@ def main():
                 log('window re-bound', hwnd, '->', new)
                 hwnd = new; fg_fails = 0
             if not is_gbf_window(hwnd):
+                read_text(hwnd)   # CAPTCHA 英文頁標題唔同；read_text 見到會 raise CaptchaDetected
                 log('！而家 Chrome 係其他標籤頁 -> 暫停，等切返 GBF')
                 time.sleep(rnd(0.5, 1.5)); continue
             if not ensure_fg(hwnd):
@@ -721,6 +756,9 @@ def main():
                 log('turn change not detected -> restart outer loop')
         except KeyboardInterrupt:
             print('STOP'); break
+        except CaptchaDetected:
+            handle_captcha_stop(hwnd)
+            return
         except WindowLost as e:
             log('！Chrome 視窗 handle 失效 -> 重新搵窗', repr(e))
             time.sleep(rnd(0.3, 1.0))

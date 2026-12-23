@@ -39,6 +39,7 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 - 滑鼠路徑、click 落點全程 clamp 在 Chrome **網頁內容區**（避開分頁列／網址列／書籤列／窗邊）
 - 點擊前確認目標喺虛擬螢幕範圍內；視窗被移出螢幕就唔撳，唔會夾硬點邊緣
 - 每次 click／按鍵前確認 GBF Chrome 係 foreground、標題仍然係 GBF 分頁；切換分頁、失焦或者游標被移走就唔送 input
+- **CAPTCHA 安全停止**：一見到「Access Verification」／「Enter the verification below」等字樣就即刻停止所有輸入（`CaptchaDetected`），log 並儲存 `captcha_stop.png`；唔會嘗試自動填，請人手完成驗證後再重新啟動
 - 連續 click 有 ±4px 抖動、彎曲游標軌跡、按壓時長／間隔 0–2 秒隨機
 - 遇到「参戦人数が上限」彈窗會自動 OK；勝利結算（獲得経験値 → QUEST RESULT → 救援依頼一覧へ）會自動行完
 - 「回復」「奥義温存」等遊戲內按鈕不會主動撳
@@ -53,6 +54,7 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 - 撳 FULL 後會等回合自然轉（最多約 45 秒）先再 reload；太快 F5 會打斷攻擊、卡返 TURN1
 - 列表更新後會確認文字真係變咗先讀卡，避免用舊卡誤撳已完結嘅 raid（見到「終了しているマルチバトル」會自動撳 OK）
 - 滿員（6/6）隊伍唔會撿；文字解析失敗會保留原本格仔，唔會將下一張卡嘅人數配去上一條血條
+- 每次真正送 click／F5／Ctrl+Home／PageDown 前會用 UIA 再讀一次頁面；`read_text()` 見到 CAPTCHA 會即刻 raise `CaptchaDetected`，唔會再送下一個 input
 - 書籤「本」會用 named `-Hwnd` 傳正確窗口，並確認列表頁嘅 `新着マルチ`／`救援検索` tab 先當返回成功
 - `uia.ps1` 用 UTF-8 BOM 儲存，Windows PowerShell 5.1 喺非 UTF-8 代碼頁都解析到
 - 清單會由頂掃到底：`find_candidate_on_list()` 每個 scroll step 用 UIA layout 對血條；`CFG['list_scroll_max']` 控制次數，`CFG['hp_bar_offset']` 係倒數文字到血條中心嘅 pixel 校正

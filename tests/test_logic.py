@@ -102,12 +102,22 @@ class InputGuardTests(unittest.TestCase):
         fake = FakeUser32()
         with mock.patch.object(g, 'user32', fake), \
              mock.patch.object(g, 'is_gbf_window', return_value=True), \
-             mock.patch.object(g, 'cursor_pos', return_value=(102, 203)):
+             mock.patch.object(g, 'cursor_pos', return_value=(102, 203)), \
+             mock.patch.object(g, 'read_text', return_value=''):
             self.assertTrue(g.input_allowed(123, (100, 200)))
             self.assertFalse(g.input_allowed(123, (150, 200)))
             self.assertFalse(g.input_allowed(999, (100, 200)))
             fake.fg = 999
             self.assertFalse(g.input_allowed(123, (100, 200)))
+
+    def test_input_allowed_propagates_captcha_detection(self):
+        fake = FakeUser32()
+        with mock.patch.object(g, 'user32', fake), \
+             mock.patch.object(g, 'is_gbf_window', return_value=True), \
+             mock.patch.object(g, 'cursor_pos', return_value=(102, 203)), \
+             mock.patch.object(g, 'read_text', side_effect=g.CaptchaDetected('Access Verification')):
+            with self.assertRaises(g.CaptchaDetected):
+                g.input_allowed(123, (100, 200))
 
     def _run_click(self, cursor):
         fake = FakeUser32()
@@ -120,6 +130,7 @@ class InputGuardTests(unittest.TestCase):
              mock.patch.object(g, 'page_bounds', return_value=(0, 0, 1920, 1080)), \
              mock.patch.object(g, 'human_move'), \
              mock.patch.object(g, 'cursor_pos', return_value=cursor), \
+             mock.patch.object(g, 'read_text', return_value=''), \
              mock.patch.object(g, 'log'), \
              mock.patch.object(g.time, 'sleep'), \
              mock.patch.object(g.random, 'randint', return_value=0):
@@ -186,6 +197,25 @@ class UiaTests(unittest.TestCase):
                 self.assertEqual(rows, [(575, '00:30:00'), (691, '00:20:00')])
             finally:
                 g.LAYOUT = old_layout
+
+    def test_read_text_raises_captcha_detected(self):
+        old_tmp = g.TMP
+        with tempfile.TemporaryDirectory() as td:
+            g.TMP = os.path.join(td, '_text.tmp')
+            try:
+                def fake_run(args, **kw):
+                    with open(g.TMP, 'w', encoding='utf-8') as f:
+                        f.write('Access Verification\nEnter the verification below.\n')
+                    return SimpleNamespace(returncode=0, stderr=b'')
+                with mock.patch.object(g.subprocess, 'run', side_effect=fake_run):
+                    with self.assertRaises(g.CaptchaDetected):
+                        g.read_text()
+            finally:
+                g.TMP = old_tmp
+
+    def test_captcha_markers(self):
+        self.assertTrue(g.captcha_present('Access Verification\nEnter the verification below.'))
+        self.assertFalse(g.captcha_present('救援依頼一覧\n新着マルチ\n救援検索'))
 
     def test_bat_uses_relative_paths(self):
         with open(os.path.join(ROOT, 'GBF自動刷本.bat'), 'r', encoding='utf-8') as f:
