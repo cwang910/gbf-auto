@@ -222,17 +222,16 @@ class Rules(TestCase):
             gbf_auto.handle_captcha_stop(42)
             grab.assert_not_called()
 
-    def test_legacy_empty_page_blocks_input(self):
+    def test_legacy_blank_bookmark_response_stops_retries(self):
         with (
-            patch.object(gbf_auto, "is_gbf_window", return_value=True),
-            patch.object(gbf_auto, "user32") as user32,
+            patch.object(gbf_auto, "input_allowed", return_value=True),
+            patch.object(gbf_auto, "do_bookmark", return_value=True) as invoke,
+            patch.object(gbf_auto.time, "sleep"),
             patch.object(gbf_auto, "read_text", return_value=""),
         ):
-            user32.GetForegroundWindow.return_value = 42
             with self.assertRaises(gbf_auto.ManualCheck):
-                gbf_auto.input_allowed(42)
-            user32.mouse_event.assert_not_called()
-            user32.keybd_event.assert_not_called()
+                gbf_auto.return_to_list(42)
+            invoke.assert_called_once_with(42)
 
     def test_legacy_bookmark_bad_exit_code(self):
         with (
