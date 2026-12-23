@@ -52,7 +52,7 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 - `python gbf_auto.py --dry` 會印出 `turn_sim`；喺 TURN1 畫面應該接近 1.0，低過 `CFG['turn_ready_sim']` 就要重新對模板／裁切框
 - 書籤返嚟「救援検索」如果停咗喺設定3，會自動撳設定4（シエテＨＬ）再更新列表
 - 撳 FULL 後會等回合自然轉（最多約 45 秒）先再 reload；太快 F5 會打斷攻擊、卡返 TURN1
-- FULL 後等候期間若讀到「ケーニヒ」＋「使用間隔」技能畫面（パーシヴァル「ケーニヒ・ベシュレンク」發動後），會即刻 F5 一次再繼續
+- FULL 後 5 秒內冇轉回合（技能用完停住／進場 boss 動畫後第一次 FULL 撳失敗）就自動 F5 刷新，下一輪會再撳 FULL；`CFG['full_idle_refresh']` 可調
 - 列表更新後會確認文字真係變咗先讀卡，避免用舊卡誤撳已完結嘅 raid（見到「終了しているマルチバトル」會自動撳 OK）
 - 滿員（6/6）隊伍唔會撿；文字解析失敗會保留原本格仔，唔會將下一張卡嘅人數配去上一條血條
 - 每次真正送 click／F5／Ctrl+Home／PageDown 前用零成本方式確認 GBF 標題、foreground、游標；CAPTCHA 頁標題會變成英文，所以會即刻擋住 input；主流程每次 `read_text()` 仍會 raise `CaptchaDetected`（唔再每次 input 都 spawn 一次 PowerShell）

@@ -21,8 +21,7 @@ CFG = {
     'unknown_screen_limit': 15,      # 連續 unknown screen 幾次就放棄呢輪
     'captcha_markers': ('access verification', 'enter the verification below',
                         'enter verification here', 'captcha'),
-    # パーシヴァル「ケーニヒ・ベシュレンク」發動後は一度 F5 が必要（通常攻撃をターン経過なしで実行する）
-    'skill_refresh_markers': ('ケーニヒ', '使用間隔'),
+    'full_idle_refresh': 5.0,        # 撳 FULL 後幾秒冇轉畫面就當發呆／技能停住 -> F5 再試
     'turn_ready_sim': 0.95,          # TURN1 入場門檻（改版面／縮放要重新校）
     'turn_changed_sim': 0.85,        # 低過呢個值就當唔係 TURN 畫面
     'page_top': 110,                 # 視窗頂到網頁內容嘅 offset
@@ -80,12 +79,6 @@ def is_gbf_window(hwnd):
 def is_list_screen(txt):
     """真・救援一覧：要有兩個搜尋 tab；『救援依頼一覧へ』按鈕唔算。"""
     return all(s in txt for s in ('救援依頼一覧', '新着マルチ', '救援検索'))
-
-
-def skill_refresh_needed(txt):
-    """バトル中に「ケーニヒ・ベシュレンク」の説明（使用間隔）が表示されたら一度 F5 が要る。"""
-    norm = re.sub(r'\s+', '', txt or '')
-    return all(m in norm for m in CFG['skill_refresh_markers'])
 
 
 def captcha_present(txt):
@@ -761,30 +754,20 @@ def main():
                 time.sleep(rnd(0.7, 1.8))                # reload 後等 UI 穩定先撳 FULL
                 if random.random() < 0.04:                # 偶然猶豫
                     d = rnd(0.3, 1.5); log('hesitate %.1fs' % d); time.sleep(d)
-                click(hwnd, *CFG['full_attack'])
-                # 實測：撳 FULL 後太快 F5 會打斷攻擊、回合卡返 TURN1。等佢自然轉回合先。
-                wait_until = time.time() + 45.0
-                next_text_check = time.time() + 2.0
+                if not click(hwnd, *CFG['full_attack']):
+                    log('FULL 撳唔到 -> 等 %.1fs 後 F5 再試' % CFG['full_idle_refresh'])
+                # 每個技能／進場後都可能停住：等 5 秒仍然冇轉回合，就 F5 一次，
+                # 下一輪會自動再撳 FULL（包括入場 boss 動畫後第一次 FULL 撳失敗嘅情況）。
+                wait_until = time.time() + CFG['full_idle_refresh']
                 changed = False
-                skill_refreshed = False
                 while time.time() < wait_until:
                     time.sleep(rnd(0.4, 0.7))
                     img = grab(hwnd)
                     if turn_sim(img) < CFG['turn_ready_sim']:
                         changed = True
                         break
-                    if time.time() >= next_text_check:
-                        next_text_check = time.time() + 1.2
-                        # ケーニヒ・ベシュレンク 發動後、說明畫面會卡住；需要 F5 一次先繼續
-                        if skill_refresh_needed(read_text(hwnd)):
-                            log('ケーニヒ・ベシュレンク 發動後停住 -> F5 刷新一次')
-                            press_f5(hwnd)
-                            skill_refreshed = True
-                            break
-                if skill_refreshed:
-                    continue
                 if not changed:
-                    log('still TURN1 after 45s -> F5 retry')
+                    log('FULL 後 %.1fs 冇動靜 -> F5 刷新再試' % CFG['full_idle_refresh'])
                     press_f5(hwnd)
             if not done:
                 log('turn change not detected -> restart outer loop')
