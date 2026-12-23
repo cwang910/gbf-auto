@@ -5,7 +5,7 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 ## 流程
 
 1. 在「救援依頼一覧」重新整理
-2. 依 HP 門檻揀卡：`count ≤2 → HP ≥50`；`3–4 → HP ≥70`；`5 → HP ≥90`；`6/6` 滿員會跳過
+2. 依 HP 門檻揀卡：`count ≤2 → HP ≥50`；`3–4 → HP ≥70`；`5 → HP ≥90`；`6/6` 滿員會跳過；`1/6` 且 `HP ≥90` 優先
    頭 4 張都唔啱就 PageDown 向下掃埋其餘卡片（由 UIA 倒數文字 y 對返血條，唔靠固定 4 格）
 3. 點卡 → 編成 OK → TURN 1 → F5 → FULL → 等回合自然轉到 TURN 2
 4. 用書籤「本」返「救援依頼一覧」→ 下一輪
@@ -51,8 +51,10 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 - 連續 15 次 `unknown screen` 會停止所有輸入，等人工處理（`CFG['unknown_screen_limit']` 可調）；同一 streak 只保留第一張 `debug_lowsim.png`
 - `python gbf_auto.py --dry` 會印出 `turn_sim`；喺 TURN1 畫面應該接近 1.0，低過 `CFG['turn_ready_sim']` 就要重新對模板／裁切框
 - 書籤返嚟「救援検索」如果停咗喺設定3，會自動撳設定4（シエテＨＬ）再更新列表
-- 撳 FULL 後會等回合自然轉（最多約 45 秒）先再 reload；太快 F5 會打斷攻擊、卡返 TURN1
 - FULL 後 5 秒內冇轉回合（技能用完停住／進場 boss 動畫後第一次 FULL 撳失敗）就自動 F5 刷新，下一輪會再撳 FULL；`CFG['full_idle_refresh']` 可調
+- 入場 boss 動畫後第一次撳 FULL 前會再等 3.5–5 秒（`CFG['first_full_wait']`），避免頁面未載入好撳唔到
+- 連續 3 次讀到唔係列表頁（例如已完結 raid 之後去咗 My Page）會用書籤「本」返列表
+- 掃清單時會掃到底先決定：有 1/6 HP90+ 就優先；冇先返去第一個符合原規則嘅候選
 - 列表更新後會確認文字真係變咗先讀卡，避免用舊卡誤撳已完結嘅 raid（見到「終了しているマルチバトル」會自動撳 OK）
 - 滿員（6/6）隊伍唔會撿；文字解析失敗會保留原本格仔，唔會將下一張卡嘅人數配去上一條血條
 - 每次真正送 click／F5／Ctrl+Home／PageDown 前用零成本方式確認 GBF 標題、foreground、游標；CAPTCHA 頁標題會變成英文，所以會即刻擋住 input；主流程每次 `read_text()` 仍會 raise `CaptchaDetected`（唔再每次 input 都 spawn 一次 PowerShell）

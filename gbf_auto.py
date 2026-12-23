@@ -22,6 +22,7 @@ CFG = {
     'captcha_markers': ('access verification', 'enter the verification below',
                         'enter verification here', 'captcha'),
     'full_idle_refresh': 5.0,        # 撳 FULL 後幾秒冇轉畫面就當發呆／技能停住 -> F5 再試
+    'first_full_wait': (3.5, 5.0),   # 入場 boss 動畫 reload 後，第一次撳 FULL 前等 UI 載入
     'turn_ready_sim': 0.95,          # TURN1 入場門檻（改版面／縮放要重新校）
     'turn_changed_sim': 0.85,        # 低過呢個值就當唔係 TURN 畫面
     'page_top': 110,                 # 視窗頂到網頁內容嘅 offset
@@ -535,13 +536,22 @@ def press_page_down(hwnd):
     time.sleep(rnd(0.01, 0.04))
     return True
 
+def is_priority_candidate(v):
+    """1/6 且 HP >= 90% 優先；冇先至用 ok_cand 原規則。"""
+    return v['count'] == 1 and v['hp'] is not None and v['hp'] >= 90
+
+
 def find_candidate_on_list(hwnd, txt, max_scrolls=None):
-    """由頂開始掃 visible HP；頂 4 張唔啱就 PageDown，掃到有合資格或者到底。"""
+    """由頂掃到底：先揀任何 1/6 HP90+；冇就返第一個符合原規則嘅候選。"""
     if max_scrolls is None:
         max_scrolls = CFG['list_scroll_max']
     # 呼叫者已經 Ctrl+Home 咗；刷新列表唔會改 scroll，唔好再重覆送一次
     last_tops = None
+    first_normal = None
+    first_normal_step = None
+    scanned_step = 0
     for step in range(max_scrolls + 1):
+        scanned_step = step
         r = get_rect(hwnd)
         img = grab_rect(r)
         win_top = r.top
@@ -552,9 +562,13 @@ def find_candidate_on_list(hwnd, txt, max_scrolls=None):
             return None
         view = build_view(txt, img, layout, win_top)
         log('view' if step == 0 else 'view(scroll%d)' % step, view)
-        cand = next((v for v in view if ok_cand(v)), None)
-        if cand:
-            return cand
+        eligible = [v for v in view if ok_cand(v)]
+        priority = next((v for v in eligible if is_priority_candidate(v)), None)
+        if priority:
+            return priority
+        if first_normal is None and eligible:
+            first_normal = eligible[0]
+            first_normal_step = step
         tops = [top for top, _ in layout]
         if last_tops == tops:
             break
@@ -564,7 +578,18 @@ def find_candidate_on_list(hwnd, txt, max_scrolls=None):
         if not press_page_down(hwnd):
             break
         time.sleep(rnd(0.45, 0.7))
-    return None
+    if first_normal is None:
+        return None
+    if first_normal_step != scanned_step:
+        # 先前見到合格嘅普通候選：而家掃到落底，Ctrl+Home 再 PageDown 返去嗰格
+        if not ctrl_home(hwnd):
+            return None
+        time.sleep(rnd(0.2, 0.35))
+        for _ in range(first_normal_step):
+            if not press_page_down(hwnd):
+                return None
+            time.sleep(rnd(0.45, 0.7))
+    return first_normal
 
 
 def main():
@@ -584,6 +609,7 @@ def main():
             handle_captcha_stop(hwnd)
         return
     fg_fails = 0
+    non_list_streak = 0
     while True:
         try:
             if not is_window(hwnd):
@@ -615,7 +641,15 @@ def main():
             if dismiss_ended_dialog(hwnd, txt):
                 continue
             if not is_list_screen(txt):
-                log('not list screen; wait', txt[:40].replace('\n', ' ')); time.sleep(rnd(0.5, 2.0)); continue
+                non_list_streak += 1
+                log('not list screen; wait', non_list_streak, txt[:40].replace('\n', ' '))
+                if non_list_streak >= 3:
+                    log('！連續', non_list_streak, '次唔係列表 -> 書籤 本 返列表')
+                    return_to_list(hwnd)
+                    non_list_streak = 0
+                    continue
+                time.sleep(rnd(0.5, 2.0)); continue
+            non_list_streak = 0
             if CFG['raid'] not in txt:
                 # 更新ボタンだけ押しても設定3（ダーク等）のまま。設定4（シエテＨＬ）に切替える
                 log('list is not on 設定4 -> click 設定4')
@@ -751,7 +785,11 @@ def main():
                     log('TURN changed -> bookmark 本')
                     return_to_list(hwnd)
                     done = True; break
-                time.sleep(rnd(0.7, 1.8))                # reload 後等 UI 穩定先撳 FULL
+                if k == 0:
+                    # 入場 boss 動畫後第一次 reload：FULL 掣仲未載入好，之前太早撳會撳唔到
+                    time.sleep(rnd(*CFG['first_full_wait']))
+                else:
+                    time.sleep(rnd(0.7, 1.8))            # reload 後等 UI 穩定先撳 FULL
                 if random.random() < 0.04:                # 偶然猶豫
                     d = rnd(0.3, 1.5); log('hesitate %.1fs' % d); time.sleep(d)
                 if not click(hwnd, *CFG['full_attack']):

@@ -64,11 +64,11 @@ class TextMappingTests(unittest.TestCase):
         self.assertEqual(view[1]['ym'], 785)   # NOT 669: broken row 1 keeps its slot
         self.assertEqual(view[1]['hp'], 33.0)
 
-    def test_scroll_scan_uses_lower_cards_when_top_has_no_candidate(self):
-        top_view = [{'i': 0, 'count': 5, 'time': '00:30:00', 'name': 'top',
-                     'hp': 5.0, 'ym': 551}]
-        lower_view = [{'i': 6, 'count': 1, 'time': '00:20:00', 'name': 'below',
-                       'hp': 70.0, 'ym': 473}]
+    def test_priority_1_of_6_90hp_wins_over_normal_candidate_across_scrolls(self):
+        top_view = [{'i': 0, 'count': 2, 'time': '00:30:00', 'name': 'normal',
+                     'hp': 60.0, 'ym': 551}]
+        lower_view = [{'i': 4, 'count': 1, 'time': '00:20:00', 'name': 'priority',
+                       'hp': 90.0, 'ym': 244}]
         layout1 = [(575, '00:30:00'), (691, '00:29:00'), (807, '00:28:00')]
         layout2 = [(150, '00:20:00'), (266, '00:19:00')]
         with mock.patch.object(g, 'ctrl_home', return_value=True) as home, \
@@ -80,10 +80,37 @@ class TextMappingTests(unittest.TestCase):
              mock.patch.object(g, 'log'), \
              mock.patch.object(g.time, 'sleep'):
             cand = g.find_candidate_on_list(123, 'txt', max_scrolls=3)
-        self.assertEqual(cand['i'], 6)
-        self.assertEqual(cand['ym'], 473)
+        self.assertEqual(cand['i'], 4)
+        self.assertEqual(cand['ym'], 244)
         pgdn.assert_called_once_with(123)
         home.assert_not_called()   # caller already did Ctrl+Home; scan must not repeat it
+
+    def test_normal_candidate_is_reused_after_scanning_for_priority(self):
+        normal = {'i': 0, 'count': 2, 'time': '00:30:00', 'name': 'normal',
+                  'hp': 60.0, 'ym': 551}
+        none_view = [{'i': 4, 'count': 5, 'time': '00:20:00', 'name': 'skip',
+                      'hp': 5.0, 'ym': 244}]
+        layout1 = [(575, '00:30:00')]
+        layout2 = [(150, '00:20:00')]
+        with mock.patch.object(g, 'ctrl_home', return_value=True) as home, \
+             mock.patch.object(g, 'grab_rect', return_value=object()), \
+             mock.patch.object(g, 'get_rect', return_value=SimpleNamespace(top=16)), \
+             mock.patch.object(g, 'read_layout', side_effect=[layout1, layout2, layout2]), \
+             mock.patch.object(g, 'build_view', side_effect=[[normal], none_view, none_view]), \
+             mock.patch.object(g, 'press_page_down', return_value=True) as pgdn, \
+             mock.patch.object(g, 'log'), \
+             mock.patch.object(g.time, 'sleep'):
+            cand = g.find_candidate_on_list(123, 'txt', max_scrolls=5)
+        self.assertEqual(cand['i'], 0)
+        self.assertEqual(cand['ym'], 551)
+        home.assert_called_once_with(123)
+        self.assertEqual(pgdn.call_count, 2)   # down to bottom, then back to step 0
+
+    def test_priority_rule(self):
+        self.assertTrue(g.is_priority_candidate({'count': 1, 'hp': 90.0}))
+        self.assertFalse(g.is_priority_candidate({'count': 1, 'hp': 89.9}))
+        self.assertFalse(g.is_priority_candidate({'count': 2, 'hp': 99.0}))
+        self.assertFalse(g.is_priority_candidate({'count': 1, 'hp': None}))
 
     def test_result_page_is_not_a_list_screen(self):
         result = 'QUEST RESULT\nバトルに勝利\n救援依頼一覧へ\n'
