@@ -55,7 +55,7 @@ if ($Action -eq "bookmark") {
   exit 1
 }
 if ($Action -eq "clickname") {
-  # $OutFile 當作要撳嘅 Button 名
+  # $OutFile 當作要點擊的 Button 名
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $OutFile)
   $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
   foreach ($b in $all) {

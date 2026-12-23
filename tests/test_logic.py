@@ -60,9 +60,9 @@ class TextMappingTests(unittest.TestCase):
         back.assert_called_once_with(123)
         lo, hi = g.CFG['max3_rest']
         self.assertTrue(lo <= sleep.call_args.args[0] <= hi)
-        self.assertEqual(order[0][0], 'click')       # OK 先撳
+        self.assertEqual(order[0][0], 'click')       # 先點擊 OK
         self.assertEqual(order[1][0], 'sleep')       # 然後休息
-        self.assertEqual(order[2][0], 'bookmark')    # 最後返列表
+        self.assertEqual(order[2][0], 'bookmark')    # 最後返回列表
 
     def test_max3_dialog_ignores_unrelated_text(self):
         with mock.patch.object(g, 'click') as click, \

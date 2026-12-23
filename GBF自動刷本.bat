@@ -11,8 +11,8 @@ for %%F in ("gbf_auto.py" "uia.ps1" "ref_turn1.png") do (
   )
 )
 
-rem 逐個候選 interpreter 試，揀第一個真係有 numpy + PIL 嘅
-rem （本機實測：py -3 會揀到 Python 3.15，嗰個冇裝 numpy；python 係 3.12 有裝）
+rem 逐個候選 interpreter 嘗試，選擇第一個真正有 numpy + PIL 的
+rem （本機實測：py -3 會選到 Python 3.15，那個沒有裝 numpy；python 是 3.12 有裝）
 set "PYCMD="
 if exist ".venv\Scripts\python.exe" (
   ".venv\Scripts\python.exe" -c "import numpy, PIL" >nul 2>nul
