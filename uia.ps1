@@ -1,4 +1,9 @@
-﻿param([string]$Action = "text", [string]$OutFile = "", [long]$Hwnd = 0)
+﻿param([string]$Action = "text", [string]$OutFile = "", [long]$Hwnd = 0, [switch]$LocateOnly)
+if ($LocateOnly) {
+  $ErrorActionPreference = "Stop"
+  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+  if ($Hwnd -eq 0 -or $Action -notin @("bookmark", "clickname")) {exit 1}
+}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 if ($Hwnd -ne 0) {
@@ -27,7 +32,7 @@ if ($Action -eq "layout") {
   if (-not $OutFile) { Write-Output "NO_OUTFILE"; exit 1 }
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
   $doc = $el.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-  if (-not $doc) { [System.IO.File]::WriteAllText($OutFile, "", (New-Object System.Text.UTF8Encoding($false))); exit 1 }
+  if (-not $doc) {exit 1}
   $all = $doc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
   $rows = @()
   foreach ($e in $all) {
@@ -42,6 +47,20 @@ if ($Action -eq "layout") {
     } catch {}
   }
   [System.IO.File]::WriteAllText($OutFile, ($rows -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+  exit 0
+}
+# The desk only asks for coordinates. It validates the current foreground
+# window after this process exits and before any input.
+if ($LocateOnly) {
+  $name = if ($Action -eq "bookmark") { "本" } else { $OutFile }
+  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  $hits = @($el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) | Where-Object {
+    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+    -not $_.Current.IsOffscreen -and -not $_.Current.BoundingRectangle.IsEmpty
+  })
+  if ($hits.Count -ne 1) { exit 1 }
+  $r = $hits[0].Current.BoundingRectangle
+  [Console]::Write(("{0}`t{1}" -f [int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2)))
   exit 0
 }
 if ($Action -eq "bookmark") {
@@ -61,7 +80,7 @@ if ($Action -eq "bookmark") {
   exit 1
 }
 if ($Action -eq "clickname") {
-  # $OutFile 當作要撳嘅 Button 名
+  # $OutFile 當作要點擊的 Button 名
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $OutFile)
   $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
   foreach ($b in $all) {

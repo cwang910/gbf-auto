@@ -42,6 +42,37 @@ class CandidateTests(unittest.TestCase):
 
 
 class TextMappingTests(unittest.TestCase):
+    def test_max3_dialog_is_recognised(self):
+        self.assertTrue(g.is_max3_dialog('マルチバトル\n救援できるマルチバトルは最大3つまでです。\nOK'))
+        self.assertTrue(g.is_max3_dialog('救援できるマルチバトルは最大３つまでです。'))
+        self.assertFalse(g.is_max3_dialog('救援依頼一覧\n新着マルチ\n救援検索'))
+        self.assertFalse(g.is_max3_dialog(''))
+
+    def test_max3_dialog_stops_and_rests_before_returning_to_list(self):
+        order = []
+        txt = 'マルチバトル\n救援できるマルチバトルは最大3つまでです。\nOK'
+        with mock.patch.object(g, 'log'), \
+             mock.patch.object(g, 'click', side_effect=lambda *a: order.append(('click',) + a)) as click, \
+             mock.patch.object(g.time, 'sleep', side_effect=lambda s: order.append(('sleep', s))) as sleep, \
+             mock.patch.object(g, 'return_to_list', side_effect=lambda *a: order.append(('bookmark',) + a)) as back:
+            self.assertTrue(g.dismiss_max3_dialog(123, txt))
+        click.assert_called_once_with(123, *g.CFG['dialog_max3_ok'])
+        back.assert_called_once_with(123)
+        lo, hi = g.CFG['max3_rest']
+        self.assertTrue(lo <= sleep.call_args.args[0] <= hi)
+        self.assertEqual(order[0][0], 'click')       # 先點擊 OK
+        self.assertEqual(order[1][0], 'sleep')       # 然後休息
+        self.assertEqual(order[2][0], 'bookmark')    # 最後返回列表
+
+    def test_max3_dialog_ignores_unrelated_text(self):
+        with mock.patch.object(g, 'click') as click, \
+             mock.patch.object(g.time, 'sleep') as sleep, \
+             mock.patch.object(g, 'return_to_list') as back:
+            self.assertFalse(g.dismiss_max3_dialog(123, '救援依頼一覧\n新着マルチ\n救援検索'))
+        click.assert_not_called()
+        sleep.assert_not_called()
+        back.assert_not_called()
+
     def test_parse_cards_keeps_original_slot_index(self):
         txt = (
             'シエテＨＬ\n1/6\n00:30:00\nalphaからの救援依頼\n'
@@ -64,11 +95,11 @@ class TextMappingTests(unittest.TestCase):
         self.assertEqual(view[1]['ym'], 785)   # NOT 669: broken row 1 keeps its slot
         self.assertEqual(view[1]['hp'], 33.0)
 
-    def test_scroll_scan_uses_lower_cards_when_top_has_no_candidate(self):
-        top_view = [{'i': 0, 'count': 5, 'time': '00:30:00', 'name': 'top',
-                     'hp': 5.0, 'ym': 551}]
-        lower_view = [{'i': 6, 'count': 1, 'time': '00:20:00', 'name': 'below',
-                       'hp': 70.0, 'ym': 473}]
+    def test_priority_1_of_6_90hp_wins_over_normal_candidate_across_scrolls(self):
+        top_view = [{'i': 0, 'count': 2, 'time': '00:30:00', 'name': 'normal',
+                     'hp': 60.0, 'ym': 551}]
+        lower_view = [{'i': 4, 'count': 1, 'time': '00:20:00', 'name': 'priority',
+                       'hp': 90.0, 'ym': 244}]
         layout1 = [(575, '00:30:00'), (691, '00:29:00'), (807, '00:28:00')]
         layout2 = [(150, '00:20:00'), (266, '00:19:00')]
         with mock.patch.object(g, 'ctrl_home', return_value=True) as home, \
@@ -80,10 +111,37 @@ class TextMappingTests(unittest.TestCase):
              mock.patch.object(g, 'log'), \
              mock.patch.object(g.time, 'sleep'):
             cand = g.find_candidate_on_list(123, 'txt', max_scrolls=3)
-        self.assertEqual(cand['i'], 6)
-        self.assertEqual(cand['ym'], 473)
+        self.assertEqual(cand['i'], 4)
+        self.assertEqual(cand['ym'], 244)
         pgdn.assert_called_once_with(123)
         home.assert_not_called()   # caller already did Ctrl+Home; scan must not repeat it
+
+    def test_normal_candidate_is_reused_after_scanning_for_priority(self):
+        normal = {'i': 0, 'count': 2, 'time': '00:30:00', 'name': 'normal',
+                  'hp': 60.0, 'ym': 551}
+        none_view = [{'i': 4, 'count': 5, 'time': '00:20:00', 'name': 'skip',
+                      'hp': 5.0, 'ym': 244}]
+        layout1 = [(575, '00:30:00')]
+        layout2 = [(150, '00:20:00')]
+        with mock.patch.object(g, 'ctrl_home', return_value=True) as home, \
+             mock.patch.object(g, 'grab_rect', return_value=object()), \
+             mock.patch.object(g, 'get_rect', return_value=SimpleNamespace(top=16)), \
+             mock.patch.object(g, 'read_layout', side_effect=[layout1, layout2, layout2]), \
+             mock.patch.object(g, 'build_view', side_effect=[[normal], none_view, none_view]), \
+             mock.patch.object(g, 'press_page_down', return_value=True) as pgdn, \
+             mock.patch.object(g, 'log'), \
+             mock.patch.object(g.time, 'sleep'):
+            cand = g.find_candidate_on_list(123, 'txt', max_scrolls=5)
+        self.assertEqual(cand['i'], 0)
+        self.assertEqual(cand['ym'], 551)
+        home.assert_called_once_with(123)
+        self.assertEqual(pgdn.call_count, 2)   # down to bottom, then back to step 0
+
+    def test_priority_rule(self):
+        self.assertTrue(g.is_priority_candidate({'count': 1, 'hp': 90.0}))
+        self.assertFalse(g.is_priority_candidate({'count': 1, 'hp': 89.9}))
+        self.assertFalse(g.is_priority_candidate({'count': 2, 'hp': 99.0}))
+        self.assertFalse(g.is_priority_candidate({'count': 1, 'hp': None}))
 
     def test_result_page_is_not_a_list_screen(self):
         result = 'QUEST RESULT\nバトルに勝利\n救援依頼一覧へ\n'
@@ -153,6 +211,34 @@ class InputGuardTests(unittest.TestCase):
         ok, events = self._run_click(cursor=(100, 200))
         self.assertTrue(ok)
         self.assertEqual([e[0] for e in events], [0x0002, 0x0004])
+
+
+class HumanMoveTests(unittest.TestCase):
+    def test_human_move_uses_absolute_position_when_relative_moves_undershoot(self):
+        class FakeMoveUser32:
+            def __init__(self):
+                self.x, self.y = 100, 100
+                self.set_calls = 0
+
+            def mouse_event(self, *a):
+                # simulate pointer acceleration / lost relative delta: only half arrives
+                self.x += a[1] // 2
+                self.y += a[2] // 2
+
+            def SetCursorPos(self, x, y):
+                self.x, self.y = x, y
+                self.set_calls += 1
+
+        fake = FakeMoveUser32()
+        with mock.patch.object(g, 'user32', fake), \
+             mock.patch.object(g, 'cursor_pos', side_effect=lambda: (fake.x, fake.y)), \
+             mock.patch.object(g.time, 'sleep'), \
+             mock.patch.object(g.random, 'random', return_value=1.0), \
+             mock.patch.object(g.random, 'uniform', side_effect=lambda a, b: a):
+            g.human_move(300, 400, 123, (0, 0, 1000, 1000))
+        self.assertLessEqual(abs(fake.x - 300), 4)
+        self.assertLessEqual(abs(fake.y - 400), 4)
+        self.assertGreaterEqual(fake.set_calls, 1)
 
 
 class UiaTests(unittest.TestCase):

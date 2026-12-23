@@ -22,14 +22,16 @@ def main():
     assert load_profiles()["pbhl"]["capacity"] == 30
     ref = references()
     assert "ok" in ref and ("fire" not in ref or len(ref["fire"]) == 11)
-    print("Profiles and English OCR data OK")
+    assert (ROOT / "ref_turn1.png").is_file() and (ROOT / "uia.ps1").is_file()
+    assert raid_desk.SieteOptions().idle_refresh == 5
+    print("Finder, Siete and English OCR data OK")
     if sys.platform == "win32":
         ps = uia_args(1)[0]
         cmd = (
-            "$e=$null; $t=$null; "
+            "foreach ($path in @('raid_reader.ps1', 'uia.ps1')) { $e=$null; $t=$null; "
             "[void][System.Management.Automation.Language.Parser]::ParseFile("
-            "(Resolve-Path -LiteralPath 'raid_reader.ps1').Path,[ref]$t,[ref]$e);"
-            "if ($e.Count) {exit 1}; Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop;"
+            "(Resolve-Path -LiteralPath $path).Path,[ref]$t,[ref]$e);"
+            "if ($e.Count) {exit 1} }; Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop;"
             "Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop;"
             "Write-Output ('PowerShell policy: '+ (Get-ExecutionPolicy))"
         )
@@ -39,7 +41,16 @@ def main():
         app = tk.Tk()
         app.withdraw()
         desk = raid_desk.Desk(app)
-        app.update_idletasks()
+        for mode, cls in (
+            ("siete", raid_desk.SieteOptions),
+            ("finder", raid_desk.Options),
+        ):
+            desk.mode.set(mode)
+            desk.switch_mode()
+            app.update_idletasks()
+            assert isinstance(desk.options(), cls)
+            desk.lock(True)
+            desk.lock(False)
         desk.close()
         print("Tk GUI initialization and PowerShell syntax OK")
     else:

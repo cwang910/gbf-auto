@@ -13,6 +13,7 @@ import numpy as np
 from raid_vision import (
     TEAM_BOXES,
     Unsafe,
+    VerificationRequired,
     choose,
     normalize,
     party_check,
@@ -21,20 +22,27 @@ from raid_vision import (
     uia_rows,
 )
 
-BLOCK = re.compile(
+VERIFICATION = re.compile(
     r"captcha|\bverification\b|access authentication|verify (?:that |your |you)|"
     r"security check|are you (?:a )?(?:human|robot)|enter (?:the )?(?:characters|code)|"
     r"anti[- ]?bot|unusual activity|authentication required|"
+    r"認証|画像の文字|验证码|驗證碼|安全验证|人機驗證|登入驗證|访问验证",
+    re.IGNORECASE,
+)
+BLOCK = re.compile(
     r"account suspended|restricted access|access denied|service unavailable|maintenance|"
-    r"認証|不正な|制限されています|画像の文字|アクセス制限|メンテナンス|"
-    r"验证码|驗證碼|安全验证|人機驗證|登入驗證|访问验证",
+    r"不正な|制限されています|アクセス制限|メンテナンス",
     re.IGNORECASE,
 )
 PROBLEM = re.compile(
     r"raid (?:is |has )?(?:full|ended)|battle (?:has |is )?(?:ended|full)|"
     r"participant limit|maximum number|not enough AP|insufficient AP|"
     r"not enough (?:raid )?points|connection error|an error (?:has )?occurred|"
-    r"参戦人数.{0,10}上限|終了しているマルチバトル|接続エラー|最大3つ",
+    r"接続エラー",
+    re.IGNORECASE,
+)
+SIETE_DIALOG = re.compile(
+    r"参戦人数.{0,10}上限|終了しているマルチバトル|最大3つ",
     re.IGNORECASE,
 )
 
@@ -51,13 +59,19 @@ EP_NOTICE = re.compile(
 )
 
 
-def safe_text(text):
+def safe_text(text, *, siete=False):
     text = unicodedata.normalize("NFKC", text or "").replace("\ufffc", " ")
     if not text.strip():
         raise Unsafe("Chrome 未提供可读的游戏文字，已停止")
+    if VERIFICATION.search(text):
+        raise VerificationRequired()
     if BLOCK.search(text):
         raise Unsafe("出现验证、限制或维护提示，已停止。请自行检查游戏")
-    if PROBLEM.search(text) or EP_MANUAL.search(text):
+    if (
+        PROBLEM.search(text)
+        or EP_MANUAL.search(text)
+        or (not siete and SIETE_DIALOG.search(text))
+    ):
         raise Unsafe("满员、已结束、资源不足或异常提示，已停止")
     return text
 

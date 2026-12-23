@@ -14,7 +14,7 @@ from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parent
 RESAMPLE = Image.Resampling
@@ -72,6 +72,49 @@ def runs(mask, gap=1):
         for s in np.split(idx, np.flatnonzero(np.diff(idx) > gap) + 1)
         if s.size
     ]
+
+
+class VerificationRequired(Unsafe):
+    """Stop until the player has manually dealt with an access check."""
+
+    def __init__(self):
+        super().__init__(
+            "需要手动验证 · 已停止所有操作。请在游戏里完成验证，再手动启动。"
+        )
+
+
+def check_heading(im):
+    """Look for the light title strip of the English dialog. Never OCR the puzzle."""
+    w, h = im.size
+    if w < 160 or h < 220:
+        return
+    # Look only in the upper part of the window, around the horizontal centre.
+    top = h // 9
+    band = im.crop((round(w * 0.32), top, round(w * 0.68), round(h * 0.45))).convert(
+        "L"
+    )
+    luminance = np.asarray(band).mean(axis=1)
+    for a, b in runs(luminance > 148, gap=max(2, round(w * 0.012))):
+        if not w * 0.044 <= b - a <= w * 0.086:
+            continue
+        if (
+            a < 6
+            or b + 6 > band.height
+            or max(luminance[a - 6 : a].mean(), luminance[b : b + 6].mean()) > 100
+        ):
+            continue
+        import tesserocr
+
+        title = band.crop((0, a + 2, band.width, b - 1))
+        try:
+            with tesserocr.PyTessBaseAPI(
+                path=str(ROOT / "tessdata"), lang="eng", psm=7
+            ) as api:
+                api.SetImage(ImageOps.autocontrast(title).resize((646, 100)))
+                if "accessverification" in norm(api.GetUTF8Text()):
+                    raise VerificationRequired()
+        except (RuntimeError, OSError) as exc:
+            raise Unsafe("弹窗标题检查失败，请查看游戏") from exc
 
 
 @dataclass

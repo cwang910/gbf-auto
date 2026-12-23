@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import json
 import os
 import subprocess
 import time
@@ -13,7 +14,7 @@ import numpy as np
 from PIL import ImageGrab
 
 from raid_session import safe_text
-from raid_vision import ROOT, Unsafe
+from raid_vision import ROOT, Unsafe, VerificationRequired, check_heading
 
 
 def uia_args(hwnd):
@@ -36,10 +37,10 @@ def uia_args(hwnd):
     ]
 
 
-def uia(hwnd):
+def uia(hwnd, *, siete=False, rows=False):
     try:
         result = subprocess.run(
-            uia_args(hwnd),
+            uia_args(hwnd) + (["-SieteRows"] if rows else []),
             check=False,
             timeout=8,
             capture_output=True,
@@ -60,7 +61,11 @@ def uia(hwnd):
             )
             + f" ({result.returncode})"
         )
-    return safe_text(result.stdout.decode("utf-8", errors="strict"))
+    raw = result.stdout.decode("utf-8", errors="strict")
+    if rows:
+        data = json.loads(raw)
+        return safe_text(data["text"], siete=True), data["layout"]
+    return safe_text(raw, siete=siete)
 
 
 def dpi_aware():
@@ -127,6 +132,11 @@ class Desktop:
         u.GetWindowTextW(self.hwnd, title, 1024)
         u.GetClassNameW(self.hwnd, cls, 128)
         if (
+            cls.value == "Chrome_WidgetWin_1"
+            and "access verification" in title.value.casefold()
+        ):
+            raise VerificationRequired()
+        if (
             cls.value != "Chrome_WidgetWin_1"
             or "chrome" not in title.value.casefold()
             or not (
@@ -145,15 +155,17 @@ class Desktop:
                 return
             time.sleep(min(0.09, remain))
 
-    def read(self):
+    def read(self, *, siete=False, rows=False):
         self.check()
-        text = uia(self.hwnd)
+        text = uia(self.hwnd, siete=siete, rows=rows)
         self.check()
         return text
 
     def frame(self):
         self.check()
         im = ImageGrab.grab(bbox=self.bounds, all_screens=True).convert("RGB")
+        self.check()
+        check_heading(im)
         self.check()
         return im
 

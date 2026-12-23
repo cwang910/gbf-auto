@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory=$true)][long]$Hwnd)
+﻿param([Parameter(Mandatory=$true)][long]$Hwnd, [switch]$SieteRows)
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName UIAutomationClient
@@ -35,5 +35,20 @@ try {
     if ($source -notmatch '^(https://)?game\.granbluefantasy\.jp(/|$)') {exit 13}
     $text = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
     if ([string]::IsNullOrWhiteSpace($text)) {exit 14}
+    if ($SieteRows) {
+        # Use the same verified document for the text and each row position.
+        # A second PowerShell invocation can cross the next countdown tick.
+        $rows = @()
+        $nodes = $doc.FindAll($desc, [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($node in $nodes) {
+            $label = $node.Current.Name
+            if ($label -notmatch '^\d{2}:\d{2}:\d{2}$') {continue}
+            $rect = $node.Current.BoundingRectangle
+            if (-not $rect.IsEmpty) {
+                $rows += ("{0}`t{1}" -f [int][math]::Round($rect.Top), $label)
+            }
+        }
+        $text = @{text=$text; layout=($rows -join "`n")} | ConvertTo-Json -Compress
+    }
     [Console]::Write($text)
 } catch { exit 20 }
