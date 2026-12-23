@@ -168,7 +168,9 @@ def human_move(tx, ty, hwnd=None, bounds=None):
         time.sleep(rnd(0.004, 0.012))
     qx, qy = cursor_pos()
     if (qx, qy) != (tx, ty):
-        user32.mouse_event(0x0001, tx - qx, ty - qy, 0, 0)
+        # mouse_event 係相對位移，會受 Windows 滑鼠加速影響，最後一步可能差幾十 px；
+        # 用 SetCursorPos 絕對定位，確保 input_allowed 嘅 cursor 檢查穩定通過。
+        user32.SetCursorPos(tx, ty)
     time.sleep(rnd(0.02, 0.06))
     if random.random() < 0.5 and (not hwnd or (bx0 < tx < bx1 and by0 < ty < by1)):
         user32.mouse_event(0x0001, random.choice([-1, 0, 1]), random.choice([-1, 0, 1]), 0, 0)
@@ -254,7 +256,9 @@ def click(hwnd, x, y, jit=4):
     human_move(tx, ty, hwnd, bounds)
     time.sleep(rnd(0.05, 0.20))                  # 到埗後停一停
     if not input_allowed(hwnd, (tx, ty)):         # focus／tab／cursor 中途變咗 → 唔好撳
-        log('！foreground／GBF 標籤頁變咗，或者 mouse 唔喺目標 -> 唔撳')
+        cx, cy = cursor_pos()
+        log('！input guard 擋住', 'target', (tx, ty), 'cursor', (cx, cy),
+            'fg', user32.GetForegroundWindow(), 'hwnd', hwnd, 'gbf_title', is_gbf_window(hwnd))
         return False
     user32.mouse_event(0x0002, 0, 0, 0, 0)
     time.sleep(rnd(0.03, 0.08))                  # 按壓時間

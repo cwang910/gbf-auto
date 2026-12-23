@@ -155,6 +155,34 @@ class InputGuardTests(unittest.TestCase):
         self.assertEqual([e[0] for e in events], [0x0002, 0x0004])
 
 
+class HumanMoveTests(unittest.TestCase):
+    def test_human_move_uses_absolute_position_when_relative_moves_undershoot(self):
+        class FakeMoveUser32:
+            def __init__(self):
+                self.x, self.y = 100, 100
+                self.set_calls = 0
+
+            def mouse_event(self, *a):
+                # simulate pointer acceleration / lost relative delta: only half arrives
+                self.x += a[1] // 2
+                self.y += a[2] // 2
+
+            def SetCursorPos(self, x, y):
+                self.x, self.y = x, y
+                self.set_calls += 1
+
+        fake = FakeMoveUser32()
+        with mock.patch.object(g, 'user32', fake), \
+             mock.patch.object(g, 'cursor_pos', side_effect=lambda: (fake.x, fake.y)), \
+             mock.patch.object(g.time, 'sleep'), \
+             mock.patch.object(g.random, 'random', return_value=1.0), \
+             mock.patch.object(g.random, 'uniform', side_effect=lambda a, b: a):
+            g.human_move(300, 400, 123, (0, 0, 1000, 1000))
+        self.assertLessEqual(abs(fake.x - 300), 4)
+        self.assertLessEqual(abs(fake.y - 400), 4)
+        self.assertGreaterEqual(fake.set_calls, 1)
+
+
 class UiaTests(unittest.TestCase):
     def test_bookmark_passes_hwnd_as_named_parameter(self):
         fake = SimpleNamespace(returncode=0, stdout=b'BOOKMARK_INVOKED', stderr=b'')
