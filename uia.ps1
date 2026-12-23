@@ -17,6 +17,27 @@ if ($Action -eq "text") {
   [System.IO.File]::WriteAllText($OutFile, $txt, (New-Object System.Text.UTF8Encoding($false)))
   exit 0
 }
+if ($Action -eq "layout") {
+  if (-not $OutFile) { Write-Output "NO_OUTFILE"; exit 1 }
+  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+  $doc = $el.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  if (-not $doc) { [System.IO.File]::WriteAllText($OutFile, "", (New-Object System.Text.UTF8Encoding($false))); exit 1 }
+  $all = $doc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $rows = @()
+  foreach ($e in $all) {
+    try {
+      $n = $e.Current.Name
+      if ($n -match '^\d{2}:\d{2}:\d{2}$') {
+        $r = $e.Current.BoundingRectangle
+        if (-not $r.IsEmpty) {
+          $rows += ("{0}`t{1}" -f [int][math]::Round($r.Top), $n)
+        }
+      }
+    } catch {}
+  }
+  [System.IO.File]::WriteAllText($OutFile, ($rows -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+  exit 0
+}
 if ($Action -eq "bookmark") {
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "本")
   $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)

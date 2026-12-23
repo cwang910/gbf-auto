@@ -45,13 +45,35 @@ class TextMappingTests(unittest.TestCase):
         self.assertIsNone(cards[1])
         self.assertEqual(cards[2]['name'], 'gamma')
 
-        hp = [(555, 11.0), (669, 22.0), (785, 33.0), (901, 44.0)]
-        with mock.patch.object(g, 'hp_slots', return_value=hp):
-            view = g.build_view(txt, object())
+        bands = [(555, 11.0), (669, 22.0), (785, 33.0), (901, 44.0)]
+        # countdown Top (screen px) = HP centre + hp_bar_offset(8) + window top(16)
+        layout = [(579, '00:30:00'), (809, '00:20:00')]
+        with mock.patch.object(g, 'hp_bands', return_value=bands):
+            view = g.build_view(txt, object(), layout, 16)
         self.assertEqual([v['i'] for v in view], [0, 2])
         self.assertEqual(view[0]['ym'], 555)
         self.assertEqual(view[1]['ym'], 785)   # NOT 669: broken row 1 keeps its slot
         self.assertEqual(view[1]['hp'], 33.0)
+
+    def test_scroll_scan_uses_lower_cards_when_top_has_no_candidate(self):
+        top_view = [{'i': 0, 'count': 5, 'time': '00:30:00', 'name': 'top',
+                     'hp': 5.0, 'ym': 551}]
+        lower_view = [{'i': 6, 'count': 1, 'time': '00:20:00', 'name': 'below',
+                       'hp': 70.0, 'ym': 473}]
+        layout1 = [(575, '00:30:00'), (691, '00:29:00'), (807, '00:28:00')]
+        layout2 = [(150, '00:20:00'), (266, '00:19:00')]
+        with mock.patch.object(g, 'ctrl_home', return_value=True), \
+             mock.patch.object(g, 'grab', return_value=object()), \
+             mock.patch.object(g, 'get_rect', return_value=SimpleNamespace(top=16)), \
+             mock.patch.object(g, 'read_layout', side_effect=[layout1, layout2]), \
+             mock.patch.object(g, 'build_view', side_effect=[top_view, lower_view]), \
+             mock.patch.object(g, 'press_page_down', return_value=True) as pgdn, \
+             mock.patch.object(g, 'log'), \
+             mock.patch.object(g.time, 'sleep'):
+            cand = g.find_candidate_on_list(123, 'txt', max_scrolls=3)
+        self.assertEqual(cand['i'], 6)
+        self.assertEqual(cand['ym'], 473)
+        pgdn.assert_called_once_with(123)
 
     def test_result_page_is_not_a_list_screen(self):
         result = 'QUEST RESULT\nバトルに勝利\n救援依頼一覧へ\n'
@@ -148,6 +170,22 @@ class UiaTests(unittest.TestCase):
     def test_uia_script_has_utf8_bom_for_powershell_51(self):
         with open(g.UIA, 'rb') as f:
             self.assertEqual(f.read(3), b'\xef\xbb\xbf')
+
+    def test_read_layout_parses_sorted_rows(self):
+        old_layout = g.LAYOUT
+        with tempfile.TemporaryDirectory() as td:
+            g.LAYOUT = os.path.join(td, '_layout.tmp')
+            try:
+                def fake_run(args, **kw):
+                    self.assertEqual(args[args.index('-Action') + 1], 'layout')
+                    with open(g.LAYOUT, 'w', encoding='utf-8') as f:
+                        f.write('691\t00:20:00\n575\t00:30:00\n')
+                    return SimpleNamespace(returncode=0, stderr=b'')
+                with mock.patch.object(g.subprocess, 'run', side_effect=fake_run):
+                    rows = g.read_layout(123)
+                self.assertEqual(rows, [(575, '00:30:00'), (691, '00:20:00')])
+            finally:
+                g.LAYOUT = old_layout
 
     def test_bat_uses_relative_paths(self):
         with open(os.path.join(ROOT, 'GBF自動刷本.bat'), 'r', encoding='utf-8') as f:

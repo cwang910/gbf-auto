@@ -6,6 +6,7 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 
 1. 在「救援依頼一覧」重新整理
 2. 依 HP 門檻揀卡：`count ≤2 → HP ≥50`；`3–4 → HP ≥70`；`5 → HP ≥90`；`6/6` 滿員會跳過
+   頭 4 張都唔啱就 PageDown 向下掃埋其餘卡片（由 UIA 倒數文字 y 對返血條，唔靠固定 4 格）
 3. 點卡 → 編成 OK → TURN 1 → F5 → FULL → 等回合自然轉到 TURN 2
 4. 用書籤「本」返「救援依頼一覧」→ 下一輪
 
@@ -54,6 +55,7 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 - 滿員（6/6）隊伍唔會撿；文字解析失敗會保留原本格仔，唔會將下一張卡嘅人數配去上一條血條
 - 書籤「本」會用 named `-Hwnd` 傳正確窗口，並確認列表頁嘅 `新着マルチ`／`救援検索` tab 先當返回成功
 - `uia.ps1` 用 UTF-8 BOM 儲存，Windows PowerShell 5.1 喺非 UTF-8 代碼頁都解析到
+- 清單會由頂掃到底：`find_candidate_on_list()` 每個 scroll step 用 UIA layout 對血條；`CFG['list_scroll_max']` 控制次數，`CFG['hp_bar_offset']` 係倒數文字到血條中心嘅 pixel 校正
 
 ## 備註
 

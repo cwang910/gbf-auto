@@ -8,6 +8,7 @@ from PIL import ImageGrab, Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 UIA = os.path.join(HERE, 'uia.ps1')
 TMP = os.path.join(HERE, '_text.tmp')
+LAYOUT = os.path.join(HERE, '_layout.tmp')
 REF = np.asarray(Image.open(os.path.join(HERE, 'ref_turn1.png')).convert('L'), dtype=float).ravel()
 
 # ===================== 可調設定 =====================
@@ -20,6 +21,8 @@ CFG = {
     'turn_ready_sim': 0.95,          # TURN1 入場門檻（改版面／縮放要重新校）
     'turn_changed_sim': 0.85,        # 低過呢個值就當唔係 TURN 畫面
     'page_top': 110,                 # 視窗頂到網頁內容嘅 offset
+    'hp_bar_offset': 8,              # UIA countdown text Top - HP bar centre (abs px)
+    'list_scroll_max': 8,            # PageDown 掃清單最多幾次
     'list_refresh': (453, 387),      # list reload button centre
     'preset4': (432, 445),         # 救援検索：設定4（シエテＨＬ）
     'ended_ok': (273, 615),          # ended-raid dialog OK
@@ -300,6 +303,39 @@ def read_text(hwnd=None):
         return ''
 
 
+
+def read_layout(hwnd):
+    """拎每個倒數時間嘅 UIA screen-y；HP 條係 countdown Top - CFG['hp_bar_offset'] 上面。"""
+    try:
+        os.remove(LAYOUT)
+    except FileNotFoundError:
+        pass
+    args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', UIA,
+            '-Action', 'layout', '-OutFile', LAYOUT]
+    if hwnd: args += ['-Hwnd', str(hwnd)]
+    try:
+        r = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
+    except Exception as e:
+        log('read_layout ERR', repr(e)); return []
+    if r.returncode != 0:
+        err = (r.stderr or b'').decode('utf-8', 'replace').strip()
+        log('read_layout failed rc', r.returncode, err[-200:]); return []
+    try:
+        with open(LAYOUT, 'r', encoding='utf-8', errors='ignore') as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return []
+    rows = []
+    for line in raw.splitlines():
+        parts = line.split('\t')
+        if len(parts) != 2: continue
+        try:
+            rows.append((int(parts[0]), parts[1].strip()))
+        except ValueError:
+            pass
+    rows.sort()
+    return rows
+
 def parse_cards(txt):
     # 每個 シエテＨＬ 出現位置 = 榜上第 i 張卡；解析失敗都要保留格仔，否則之後嘅卡會配錯血條
     out = []
@@ -313,7 +349,8 @@ def parse_cards(txt):
     return out
 
 
-def hp_slots(img):
+def hp_bands(img):
+    """回傳所有似 HP 條嘅 (center_y, hp%)，唔做 slot 對位；由 layout 提供每一行位置。"""
     arr = np.asarray(img.convert('RGB')).astype(np.int32)
     xa = arr[:, 232:352, :]
     r, g, b = xa[:, :, 0], xa[:, :, 1], xa[:, :, 2]
@@ -322,7 +359,7 @@ def hp_slots(img):
     rc = R.sum(1); dc = D.sum(1)
     ok = (rc + dc > 60) & (rc > 1) & (rc < 129) & (dc > 5)
     ys = np.where(ok)[0]
-    ys = ys[(ys >= 500) & (ys < 1000)]
+    ys = ys[(ys >= 80) & (ys < arr.shape[0])]
     bands = []; cur = []
     for y in ys:
         if cur and y - cur[-1] > 3:
@@ -330,19 +367,16 @@ def hp_slots(img):
         cur.append(int(y))
     if cur: bands.append(cur)
     bands = [bb for bb in bands if len(bb) >= 3]
-    bl = []
+    out = []
     for bb in bands:
         # 只信真正 HP bar 嗰幾行：去除 120+120 嘅底色行（永遠 50%）同邊框雜訊
         pcts = sorted([round(rc[y] / (rc[y] + dc[y]) * 100, 1) for y in bb
                        if rc[y] >= 5 and rc[y] + dc[y] <= 135])
         if not pcts:
             pcts = sorted([round(rc[y] / (rc[y] + dc[y]) * 100, 1) for y in bb])
-        bl.append(((bb[0] + bb[-1]) // 2, pcts[len(pcts) // 2]))
-    slots = [None] * 4
-    for i, s in enumerate([555, 669, 785, 901]):
-        c = [x for x in bl if abs(x[0] - s) <= 25]
-        if c: slots[i] = min(c, key=lambda t: abs(t[0] - s))
-    return slots
+        out.append(((bb[0] + bb[-1]) // 2, float(pcts[len(pcts) // 2])))
+    return out
+
 
 def turn_sim(img):
     c = np.asarray(img.crop((150, 118, 235, 150)).convert('L'), dtype=float).ravel()
@@ -418,17 +452,71 @@ def dismiss_ended_dialog(hwnd, txt):
     time.sleep(rnd(0.4, 0.9))
     return True
 
-def build_view(txt, img):
+def build_view(txt, img, layout, win_top):
+    """用 UIA 的 countdown y 對返 HP 條，唔再靠固定 4 個 slot 或 enumerate 次序。"""
     cards = parse_cards(txt)
-    hp = hp_slots(img)
+    bands = hp_bands(img)
+    used = set()
     view = []
-    for i, c in enumerate(cards[:4]):
+    for i, c in enumerate(cards):
         if c is None:
             continue
-        view.append({'i': i, 'count': c['count'], 'time': c['time'], 'name': c['name'],
-                     'hp': hp[i][1] if i < len(hp) and hp[i] else None,
-                     'ym': hp[i][0] if i < len(hp) and hp[i] else None})
+        match = None
+        for j, (top, time_label) in enumerate(layout):
+            if j not in used and time_label == c['time']:
+                match = (j, top)
+                break
+        if match is None:
+            continue
+        used.add(match[0])
+        expected = match[1] - CFG['hp_bar_offset'] - win_top
+        best = min(bands, key=lambda b: abs(b[0] - expected), default=None)
+        if best is not None and abs(best[0] - expected) <= 14:
+            view.append({'i': i, 'count': c['count'], 'time': c['time'], 'name': c['name'],
+                         'hp': best[1], 'ym': best[0]})
     return view
+
+def press_page_down(hwnd):
+    if not is_window(hwnd):
+        raise WindowLost('page_down: hwnd %r 已失效' % (hwnd,))
+    if not ensure_fg(hwnd) or not input_allowed(hwnd):
+        return False
+    user32.keybd_event(0x22, 0, 0, 0)
+    time.sleep(rnd(0.03, 0.08))
+    user32.keybd_event(0x22, 0, 2, 0)
+    time.sleep(rnd(0.01, 0.04))
+    return True
+
+def find_candidate_on_list(hwnd, txt, max_scrolls=None):
+    """由頂開始掃 visible HP；頂 4 張唔啱就 PageDown，掃到有合資格或者到底。"""
+    if max_scrolls is None:
+        max_scrolls = CFG['list_scroll_max']
+    if not ctrl_home(hwnd):
+        return None
+    time.sleep(rnd(0.2, 0.4))
+    last_tops = None
+    for step in range(max_scrolls + 1):
+        img = grab(hwnd)
+        win_top = get_rect(hwnd).top
+        layout = read_layout(hwnd)
+        if not layout:
+            log('layout empty -> stop list scan')
+            return None
+        view = build_view(txt, img, layout, win_top)
+        log('view' if step == 0 else 'view(scroll%d)' % step, view)
+        cand = next((v for v in view if ok_cand(v)), None)
+        if cand:
+            return cand
+        tops = [top for top, _ in layout]
+        if last_tops == tops:
+            break
+        last_tops = tops
+        if step >= max_scrolls:
+            break
+        if not press_page_down(hwnd):
+            break
+        time.sleep(rnd(0.45, 0.7))
+    return None
 
 
 def main():
@@ -439,7 +527,9 @@ def main():
     log('window', hwnd)
     if dry:
         txt = read_text(hwnd); img = grab(hwnd)
-        log('textlen', len(txt)); log('view', build_view(txt, img))
+        win_top = get_rect(hwnd).top
+        layout = read_layout(hwnd)
+        log('textlen', len(txt)); log('view', build_view(txt, img, layout, win_top))
         log('turn_sim', round(turn_sim(img), 3))   # TURN1 畫面上應該接近 1.0
         return
     fg_fails = 0
@@ -507,10 +597,7 @@ def main():
                 log('list not refreshed within 6s -> retry')
                 time.sleep(rnd(0.3, 0.8)); continue
             time.sleep(rnd(0.35, 0.65))
-            img = grab(hwnd)
-            view = build_view(txt, img)
-            log('view', view)
-            cand = next((v for v in view if ok_cand(v)), None)
+            cand = find_candidate_on_list(hwnd, txt)
             if not cand:
                 continue
             if random.random() < 0.3:                 # 偶爾望多眼先決定
