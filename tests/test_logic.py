@@ -85,6 +85,11 @@ class TextMappingTests(unittest.TestCase):
         pgdn.assert_called_once_with(123)
         home.assert_not_called()   # caller already did Ctrl+Home; scan must not repeat it
 
+    def test_skill_refresh_marker_ignores_whitespace(self):
+        self.assertTrue(g.skill_refresh_needed('ケーニヒ・\nベシュレンク\n使用間隔：12ターン'))
+        self.assertFalse(g.skill_refresh_needed('救援依頼一覧\n新着マルチ\n救援検索'))
+        self.assertFalse(g.skill_refresh_needed('ケーニヒだけ'))
+
     def test_result_page_is_not_a_list_screen(self):
         result = 'QUEST RESULT\nバトルに勝利\n救援依頼一覧へ\n'
         self.assertFalse(g.is_list_screen(result))
