@@ -10,6 +10,7 @@ UIA = os.path.join(HERE, 'uia.ps1')
 TMP = os.path.join(HERE, '_text.tmp')
 LAYOUT = os.path.join(HERE, '_layout.tmp')
 REF = np.asarray(Image.open(os.path.join(HERE, 'ref_turn1.png')).convert('L'), dtype=float).ravel()
+REF_NORM = (REF - REF.mean()) / (REF.std() + 1e-6)
 
 # ===================== 可調設定 =====================
 CFG = {
@@ -124,17 +125,20 @@ def cursor_pos():
     return p.x, p.y
 
 
-def page_bounds(hwnd):
+def bounds_from_rect(r):
     """網頁內容區（避開 Chrome 分頁列／網址列／書籤列同窗口邊緣）。"""
-    r = get_rect(hwnd)
     return r.left + 2, r.top + CFG['page_top'], r.right - 3, r.bottom - 3
 
 
-def human_move(tx, ty, hwnd=None):
+def page_bounds(hwnd):
+    return bounds_from_rect(get_rect(hwnd))
+
+
+def human_move(tx, ty, hwnd=None, bounds=None):
     """用 mouse_event 相對移動，沿微微彎曲嘅路徑逐格行去目標（非瞬移）；
     如果有 hwnd，全程夾喺網頁內容區入面，唔會飄出 Chrome 窗外。"""
     if hwnd:
-        bx0, by0, bx1, by1 = page_bounds(hwnd)
+        bx0, by0, bx1, by1 = bounds if bounds is not None else page_bounds(hwnd)
         tx = min(max(tx, bx0), bx1); ty = min(max(ty, by0), by1)
     sx, sy = cursor_pos()
     if hwnd and not (bx0 <= sx <= bx1 and by0 <= sy <= by1):
@@ -197,10 +201,13 @@ def get_rect(hwnd):
     user32.GetWindowRect(hwnd, ctypes.byref(r2))
     return r2
 
-def grab(hwnd):
-    r = get_rect(hwnd)
+def grab_rect(r):
     # all_screens=True：跨螢幕／負座標時 bbox 用返同一個虛擬桌面座標系
     return ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True)
+
+
+def grab(hwnd):
+    return grab_rect(get_rect(hwnd))
 
 def on_screen(x, y):
     """點係咪喺虛擬桌面（所有螢幕）範圍內；負座標嘅副螢幕都計。"""
@@ -209,25 +216,23 @@ def on_screen(x, y):
     return vx <= x < vx + vw and vy <= y < vy + vh
 
 def input_allowed(hwnd, target=None):
-    """送 input 前最後一關：GBF tab、有 foreground、cursor 冇被搶走。"""
-    def state_ok():
-        if not is_gbf_window(hwnd):
-            return False
-        if user32.GetForegroundWindow() != hwnd:
-            return False
-        if target is not None:
-            cx, cy = cursor_pos()
-            if abs(cx - target[0]) > 4 or abs(cy - target[1]) > 4:
-                return False
-            if not on_screen(cx, cy):
-                return False
-        return True
+    """送 input 前最後一關：GBF tab、有 foreground、cursor 冇被搶走。
 
-    if not state_ok():
+    這裡唔再 spawn PowerShell 讀字：CAPTCHA 頁個 Chrome 標題會變（唔再係 GBF），
+    所以 is_gbf_window() 已經會擋住 input；而主流程每次 read_text() 仍會 raise
+    CaptchaDetected。咁樣每次 click 可以少一個 PowerShell 啟動。
+    """
+    if not is_gbf_window(hwnd):
         return False
-    # 最後用 UIA 讀一次：如果頁面已經係 Access Verification，read_text 會 raise CaptchaDetected
-    read_text(hwnd)
-    return state_ok()   # read_text 用咗時間，讀完再確認 window／cursor 冇變
+    if user32.GetForegroundWindow() != hwnd:
+        return False
+    if target is not None:
+        cx, cy = cursor_pos()
+        if abs(cx - target[0]) > 4 or abs(cy - target[1]) > 4:
+            return False
+        if not on_screen(cx, cy):
+            return False
+    return True
 
 def click(hwnd, x, y, jit=4):
     if not is_window(hwnd):
@@ -239,13 +244,14 @@ def click(hwnd, x, y, jit=4):
         log('！而家唔係 GBF 標籤頁 -> 唔撳')
         return False
     r = get_rect(hwnd)
-    bx0, by0, bx1, by1 = page_bounds(hwnd)
+    bounds = bounds_from_rect(r)
+    bx0, by0, bx1, by1 = bounds
     tx = min(max(r.left + x + random.randint(-jit, jit), bx0), bx1)   # 落點隨機偏移，但唔出網頁
     ty = min(max(r.top + y + random.randint(-jit, jit), by0), by1)
     if not on_screen(tx, ty):
         log('！點擊目標出咗螢幕範圍 -> 唔撳')
         return False
-    human_move(tx, ty, hwnd)
+    human_move(tx, ty, hwnd, bounds)
     time.sleep(rnd(0.05, 0.20))                  # 到埗後停一停
     if not input_allowed(hwnd, (tx, ty)):         # focus／tab／cursor 中途變咗 → 唔好撳
         log('！foreground／GBF 標籤頁變咗，或者 mouse 唔喺目標 -> 唔撳')
@@ -298,13 +304,18 @@ def ensure_fg(hwnd):
         return False
     if user32.GetForegroundWindow() == hwnd:
         return True
+    # 先試溫和嘅 SetForegroundWindow；唔得先至用最小化／還原 fallback，減少多餘窗口動作
+    user32.SetForegroundWindow(hwnd)
+    time.sleep(0.25)
+    if user32.GetForegroundWindow() == hwnd:
+        return True
     user32.ShowWindow(hwnd, 6)
-    time.sleep(0.35)
+    time.sleep(0.25)
     user32.ShowWindow(hwnd, 9)
-    time.sleep(0.55)
+    time.sleep(0.35)
     if user32.GetForegroundWindow() != hwnd:
         user32.SetForegroundWindow(hwnd)
-        time.sleep(0.4)
+        time.sleep(0.25)
     return user32.GetForegroundWindow() == hwnd
 
 def read_text(hwnd=None):
@@ -382,8 +393,8 @@ def parse_cards(txt):
 
 def hp_bands(img):
     """回傳所有似 HP 條嘅 (center_y, hp%)，唔做 slot 對位；由 layout 提供每一行位置。"""
-    arr = np.asarray(img.convert('RGB')).astype(np.int32)
-    xa = arr[:, 232:352, :]
+    arr = np.asarray(img.convert('RGB'))
+    xa = arr[:, 232:352, :].astype(np.int32)
     r, g, b = xa[:, :, 0], xa[:, :, 1], xa[:, :, 2]
     R = (r > 110) & ((r - g) > 30)
     D = (r + g + b) < 260
@@ -412,8 +423,7 @@ def hp_bands(img):
 def turn_sim(img):
     c = np.asarray(img.crop((150, 118, 235, 150)).convert('L'), dtype=float).ravel()
     a = (c - c.mean()) / (c.std() + 1e-6)
-    b = (REF - REF.mean()) / (REF.std() + 1e-6)
-    return float((a * b).mean())
+    return float((a * REF_NORM).mean())
 
 def ok_cand(v):
     hp, ym = v.get('hp'), v.get('ym')
@@ -443,18 +453,20 @@ def do_bookmark(hwnd=None):
     return False
 
 def return_to_list(hwnd, tries=3):
-    """撳『本』書籤返列表，再用頁面特有 tab 確認真係返到。"""
+    """撳『本』書籤返列表，poll 到頁面特有 tab 出現先當成功。"""
     for attempt in range(tries):
         if do_bookmark(hwnd):
-            time.sleep(rnd(0.8, 1.6))
-            txt = read_text(hwnd)
-            if is_list_screen(txt):
-                log('bookmark returned to list (attempt %d)' % (attempt + 1))
-                return True
-            log('bookmark invoked but list screen not confirmed', txt[:60].replace('\n', ' '))
+            deadline = time.time() + 4.0
+            while time.time() < deadline:
+                time.sleep(rnd(0.2, 0.35))
+                txt = read_text(hwnd)
+                if is_list_screen(txt):
+                    log('bookmark returned to list (attempt %d)' % (attempt + 1))
+                    return True
+            log('bookmark invoked but list screen not confirmed')
         else:
             log('bookmark failed (attempt %d)' % (attempt + 1))
-        time.sleep(rnd(0.5, 1.0))
+        time.sleep(rnd(0.3, 0.6))
     log('！書籤返列表失敗')
     return False
 
@@ -522,15 +534,15 @@ def find_candidate_on_list(hwnd, txt, max_scrolls=None):
     """由頂開始掃 visible HP；頂 4 張唔啱就 PageDown，掃到有合資格或者到底。"""
     if max_scrolls is None:
         max_scrolls = CFG['list_scroll_max']
-    if not ctrl_home(hwnd):
-        return None
-    time.sleep(rnd(0.2, 0.4))
+    # 呼叫者已經 Ctrl+Home 咗；刷新列表唔會改 scroll，唔好再重覆送一次
     last_tops = None
     for step in range(max_scrolls + 1):
-        img = grab(hwnd)
-        win_top = get_rect(hwnd).top
+        r = get_rect(hwnd)
+        img = grab_rect(r)
+        win_top = r.top
         layout = read_layout(hwnd)
         if not layout:
+            read_text(hwnd)   # 如果係 CAPTCHA／非列表頁，呢度會 raise 或 log
             log('layout empty -> stop list scan')
             return None
         view = build_view(txt, img, layout, win_top)
@@ -635,8 +647,6 @@ def main():
             cand = find_candidate_on_list(hwnd, txt)
             if not cand:
                 continue
-            if random.random() < 0.3:                 # 偶爾望多眼先決定
-                time.sleep(rnd(0.3, 1.0))
             log('CANDIDATE', cand)
             if not click(hwnd, CFG['candidate_hp_x'], cand['ym']):
                 time.sleep(rnd(0.3, 0.8)); continue

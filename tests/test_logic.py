@@ -12,6 +12,15 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import gbf_auto as g  # noqa: E402
+from PIL import Image  # noqa: E402
+
+
+class TurnSimilarityTests(unittest.TestCase):
+    def test_template_self_match(self):
+        img = Image.new('L', (598, 1004), 0)
+        ref = Image.open(os.path.join(ROOT, 'ref_turn1.png')).convert('L')
+        img.paste(ref, (150, 118))
+        self.assertGreater(g.turn_sim(img), 0.999)
 
 
 class CandidateTests(unittest.TestCase):
@@ -62,8 +71,8 @@ class TextMappingTests(unittest.TestCase):
                        'hp': 70.0, 'ym': 473}]
         layout1 = [(575, '00:30:00'), (691, '00:29:00'), (807, '00:28:00')]
         layout2 = [(150, '00:20:00'), (266, '00:19:00')]
-        with mock.patch.object(g, 'ctrl_home', return_value=True), \
-             mock.patch.object(g, 'grab', return_value=object()), \
+        with mock.patch.object(g, 'ctrl_home', return_value=True) as home, \
+             mock.patch.object(g, 'grab_rect', return_value=object()), \
              mock.patch.object(g, 'get_rect', return_value=SimpleNamespace(top=16)), \
              mock.patch.object(g, 'read_layout', side_effect=[layout1, layout2]), \
              mock.patch.object(g, 'build_view', side_effect=[top_view, lower_view]), \
@@ -74,6 +83,7 @@ class TextMappingTests(unittest.TestCase):
         self.assertEqual(cand['i'], 6)
         self.assertEqual(cand['ym'], 473)
         pgdn.assert_called_once_with(123)
+        home.assert_not_called()   # caller already did Ctrl+Home; scan must not repeat it
 
     def test_result_page_is_not_a_list_screen(self):
         result = 'QUEST RESULT\nバトルに勝利\n救援依頼一覧へ\n'
@@ -110,14 +120,12 @@ class InputGuardTests(unittest.TestCase):
             fake.fg = 999
             self.assertFalse(g.input_allowed(123, (100, 200)))
 
-    def test_input_allowed_propagates_captcha_detection(self):
+    def test_input_allowed_rejects_non_gbf_window(self):
         fake = FakeUser32()
         with mock.patch.object(g, 'user32', fake), \
-             mock.patch.object(g, 'is_gbf_window', return_value=True), \
-             mock.patch.object(g, 'cursor_pos', return_value=(102, 203)), \
-             mock.patch.object(g, 'read_text', side_effect=g.CaptchaDetected('Access Verification')):
-            with self.assertRaises(g.CaptchaDetected):
-                g.input_allowed(123, (100, 200))
+             mock.patch.object(g, 'is_gbf_window', return_value=False):
+            self.assertFalse(g.input_allowed(123, (100, 200)))
+            self.assertFalse(g.input_allowed(123))
 
     def _run_click(self, cursor):
         fake = FakeUser32()

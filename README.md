@@ -54,7 +54,8 @@ Windows 桌面腳本：一鍵自動循環打「救援依頼一覧」的 シエ�
 - 撳 FULL 後會等回合自然轉（最多約 45 秒）先再 reload；太快 F5 會打斷攻擊、卡返 TURN1
 - 列表更新後會確認文字真係變咗先讀卡，避免用舊卡誤撳已完結嘅 raid（見到「終了しているマルチバトル」會自動撳 OK）
 - 滿員（6/6）隊伍唔會撿；文字解析失敗會保留原本格仔，唔會將下一張卡嘅人數配去上一條血條
-- 每次真正送 click／F5／Ctrl+Home／PageDown 前會用 UIA 再讀一次頁面；`read_text()` 見到 CAPTCHA 會即刻 raise `CaptchaDetected`，唔會再送下一個 input
+- 每次真正送 click／F5／Ctrl+Home／PageDown 前用零成本方式確認 GBF 標題、foreground、游標；CAPTCHA 頁標題會變成英文，所以會即刻擋住 input；主流程每次 `read_text()` 仍會 raise `CaptchaDetected`（唔再每次 input 都 spawn 一次 PowerShell）
+- 減少重複動作：主流程 Ctrl+Home 後掃 list 唔會再 Ctrl+Home 多一次；click 只取一次 window rect；回列表改做 poll 列表 tab，唔再固定等一大段時間
 - 書籤「本」會用 named `-Hwnd` 傳正確窗口，並確認列表頁嘅 `新着マルチ`／`救援検索` tab 先當返回成功
 - `uia.ps1` 用 UTF-8 BOM 儲存，Windows PowerShell 5.1 喺非 UTF-8 代碼頁都解析到
 - 清單會由頂掃到底：`find_candidate_on_list()` 每個 scroll step 用 UIA layout 對血條；`CFG['list_scroll_max']` 控制次數，`CFG['hp_bar_offset']` 係倒數文字到血條中心嘅 pixel 校正
