@@ -30,15 +30,21 @@
     const pts = all(selector).map(center).filter(Boolean);
     return pts.length === 1 ? pts[0] : null;
   };
-  const okPoint = () => {
-    const button = uniquePoint('.btn-usual-ok');
-    if (button) return button;
-    const alternatives = all('button,a,[role="button"],[class*="btn-"]').filter(el =>
-      el.textContent.trim() === 'OK' || el.getAttribute('data-buton-name') === 'OK' ||
-      el.getAttribute('data-button-name') === 'OK'
-    ).map(center).filter(Boolean);
-    return alternatives.length === 1 ? alternatives[0] : null;
+  const control = (selector, label) => {
+    let matches = all(selector).filter(visible);
+    if (!matches.length) {
+      matches = all('button,a,[role="button"],[class*="btn-"],[data-buton-name],[data-button-name]').filter(el =>
+        (el.textContent.trim() === label || el.getAttribute('data-buton-name') === label ||
+          el.getAttribute('data-button-name') === label) && visible(el)
+      );
+    }
+    // A label nested in a button can expose its parent's exact same click target.
+    const pts = matches.map(center).filter(Boolean).filter(([x,y],i,points) =>
+      points.findIndex(([u,v]) => Math.abs(u-x) < 1 && Math.abs(v-y) < 1) === i
+    );
+    return {point: pts.length === 1 ? pts[0] : null, blocked: matches.length > 0 && pts.length !== 1};
   };
+  const ok = control('.btn-usual-ok', 'OK');
   const text = document.body?.innerText || '';
   const digits = all('#js-turn-num-count > div').map(e => /num-info(\d)/.exec(e.className)?.[1] || '').join('');
   const full = all('.btn-auto').find(visible);
@@ -51,10 +57,15 @@
     cutin: all('.txt-cutin-party,.prt-cutin').filter(e =>
       visible(e) && !one('.txt-cutin-party',e)
     ).map(e => e.innerText.trim()).join(' ').slice(0,300),
-    ok: okPoint(),
+    ok: ok.point,
     dialog: all('.pop-show,.prt-popup,.pop-usual,[role="dialog"]').some(visible),
     refresh: uniquePoint('.btn-search-refresh'),
   };
+  if (/^#quest\/supporter(?:_raid)?\//.test(location.hash)) {
+    const cancel = control('.btn-usual-cancel', 'Cancel');
+    result.cancel = cancel.point;
+    result.controlsBlocked = ok.blocked || cancel.blocked;
+  }
   const cards = all('div.btn-multi-raid');
   const field = (el, sel) => (one(sel,el)?.textContent || '').trim();
   let box = cards[0]?.parentElement;

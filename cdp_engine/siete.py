@@ -94,6 +94,7 @@ class Siete:
                 self.emit,
                 time.monotonic,
                 "七剑 · 已核对英文编成页，沿用当前队伍",
+                seofon=True,
             )
             confirmed = True
         for _ in range(80):

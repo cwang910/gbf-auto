@@ -30,6 +30,24 @@ def supporter(state):
     return bool(SUPPORTER.fullmatch(state["url"]))
 
 
+def supporter_controls(state):
+    """Limit the button-based fallback to the observed Seofon raid route."""
+    if (
+        not supporter(state)
+        or not re.search(r"#quest/supporter_raid/\d+/305411(?:/|$)", state["url"])
+        or state.get("controlsBlocked")
+        or state.get("dialog")
+        or not state.get("ok")
+        or not state.get("cancel")
+        or not re.search(r"\bEP\s*:?\s*\d+", state["text"], re.I)
+        or not re.search(
+            r"drop items|elixir uses allowed|strike time", state["text"], re.I
+        )
+    ):
+        return None
+    return tuple(state["cancel"]), tuple(state["ok"])
+
+
 PROBE = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
 LOGIN = re.compile(
     r"ログインするアカウント|ゲーム初期設定|ログインしてください|sign in to|log in to|login required|ログイン.{0,10}キャンセル|"
@@ -220,7 +238,7 @@ class Page:
         )
         self.check()
 
-    def click(self, point, reference, *, confirm=None, expected=None):
+    def click(self, point, reference, *, confirm=None, expected=None, controls=None):
         """The existing English scanner provides image pixels, not CSS pixels."""
         self._writable()
         previous = self.last_frame
@@ -250,6 +268,10 @@ class Page:
                 or state["done"]
             ):
                 raise Unsafe("参战页已变化或已确认，未重复点击")
+            if state.get("controlsBlocked") or (
+                controls is not None and supporter_controls(state) != controls
+            ):
+                raise Unsafe("参战按钮被遮挡或已变化，未点击")
             ok, failed = confirm(fresh)
             if failed or ok != point:
                 raise Unsafe("点击前队伍或确认按钮发生变化")
@@ -259,6 +281,9 @@ class Page:
                 abs(target[0] - css[0]) > 40 or abs(target[1] - css[1]) > 12
             ):
                 raise Unsafe("确认按钮被其他对话框遮挡，未点击")
+            if controls is not None:
+                # Preserve the exact CSS centre rather than round-trip image pixels.
+                css = controls[1]
             self.pending_entry = True
         elif not is_finder(state["text"]) or state["ok"] or supporter(state):
             raise Unsafe("未确认英文救援列表")

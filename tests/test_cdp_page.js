@@ -23,7 +23,7 @@ const probe = vm.runInNewContext('('+source+')', {
 function element(x,y, text) {
   const el = {
     dataset:{}, textContent:text, innerText:text,
-    closest:()=>null, contains:hit=>hit===el, matches:()=>false, querySelector:()=>null,
+    closest:()=>null, contains:hit=>hit===el, matches:()=>false, querySelector:()=>null, getAttribute:()=>null,
     getBoundingClientRect:()=>({left:x-40,top:y-25,width:80,height:50}),
   };
   hits.set(x+','+y,el);
@@ -76,6 +76,28 @@ probe('top');
 objects.set('iframe',[{src:'https://example.invalid/captcha'}]);
 assert.equal(probe('next').verification,true);
 assert.equal(box.scrollTop,0);
+objects.clear();
+location.hash='#quest/supporter_raid/50/305411/1/2/0/7';
+location.href=origin+'/'+location.hash;
+document.body.innerText='EP: 2 >> 0\nDrop Items';
+const cancel=element(182,755,'Cancel');
+const ok=element(416,755,'OK');
+objects.set('.btn-usual-cancel',[cancel]);
+objects.set('.btn-usual-ok',[ok]);
+assert.deepEqual([...probe('state').cancel],[182,755]);
+assert.deepEqual([...probe('state').ok],[416,755]);
+assert.equal(probe('state').controlsBlocked,false);
+objects.set('.btn-usual-ok',[ok,element(400,420,'OK')]);
+assert.equal(probe('state').controlsBlocked,true);
+objects.clear();
+cancel.textContent='';
+cancel.getAttribute=key=>key==='data-buton-name'?'Cancel':null;
+objects.set('button,a,[role="button"],[class*="btn-"],[data-buton-name],[data-button-name]',[cancel,ok]);
+assert.deepEqual([...probe('state').cancel],[182,755]);
+assert.deepEqual([...probe('state').ok],[416,755]);
+element(416,755,'cover');
+assert.equal(probe('state').controlsBlocked,true);
+assert.equal(probe('state').ok,null);
 objects.clear();
 location.hash='#raid_multi/42';
 location.href=origin+'/'+location.hash;

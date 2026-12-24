@@ -6,14 +6,14 @@ from contextlib import closing
 from dataclasses import dataclass
 
 from raid_session import Options, Stalled, is_finder, run_session
-from raid_vision import Unsafe, scan
+from raid_vision import Unsafe, party_check, scan
 from siete_session import SieteOptions
 
 from . import browser, finder, siete, water
 from .battle import full_turn, water_turn
-from .entry import confirm_entry
+from .entry import confirm_entry, dimensions, inspect_entry
 from .limits import BackupLimit, handle_limit, has_limit
-from .page import ASSIST, Page, loading
+from .page import ASSIST, Page, loading, supporter
 
 
 @dataclass(frozen=True)
@@ -192,8 +192,18 @@ def work(kind, config, emit, stop, clock, inspect_image):
                 page.sleep(3)
             return
         if kind == "preview":
-            if has_limit(page.state()):
+            current = page.state()
+            if has_limit(current):
                 log("已达三场救援上限 · 只读检查未点击")
+                return
+            if jp and supporter(current):
+                image = page.frame()
+                log(f"参战页只读检查 · {dimensions(current, image)}")
+                _, _, controls = inspect_entry(
+                    current, image, lambda im: party_check(im, False), seofon=True
+                )
+                method = "网页及双按钮图像" if controls else "编成框及双按钮图像"
+                log(f"七剑 · {method}核对通过 · 未点击")
                 return
             if jp:
                 siete.preview(page.state("list"), log)

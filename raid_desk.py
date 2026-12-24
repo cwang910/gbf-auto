@@ -40,8 +40,13 @@ def inspect_image(im, options, text=""):
             "只读检查 · 未点击",
         ]
     if isinstance(options, SieteOptions):
+        if normalize(im, "party"):
+            party_check(im, False)
+            return ["七剑 · 参战页编成框、Cancel 和 OK 核对通过", "只读检查 · 未点击"]
         if im.size != WINDOW:
-            raise Unsafe("七剑截图需包含完整的 598 × 1004 游戏窗口")
+            raise Unsafe(
+                "未找到编成框。参战页可用「只读检查窗口」，TURN 截图需 598 × 1004"
+            )
         from gbf_auto import turn_sim
 
         return [
@@ -111,7 +116,7 @@ class Desk:
         from tkinter import ttk
 
         self.root = root
-        root.title("GBF   /   救援助手   ·   双语搜怪版")
+        root.title("GBF   /   救援助手   ·   双语搜怪版 2")
         root.configure(bg="#f1f4f8")
         root.resizable(True, True)
         root.minsize(600, 665)
@@ -530,7 +535,9 @@ class Desk:
             )
             + ("后台 CDP" if cdp else "前台窗口")
         )
-        self.start_buttons[0].configure(text="检查 TURN 截图" if jp else "打开截图检查")
+        self.start_buttons[0].configure(
+            text="检查 TURN 截图" if jp and not cdp else "打开截图检查"
+        )
         self.start_buttons[3].configure(text="开始七剑循环" if jp else "开始参战")
         if not self.alert:
             self.status.set(
