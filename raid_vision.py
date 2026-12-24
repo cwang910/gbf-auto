@@ -265,17 +265,21 @@ def reference_from_samples(finder, party):
     }
 
 
+class PartyNotReady(Unsafe):
+    """The party panel or one of its two controls has not rendered yet."""
+
+
 def party_check(im, check_fire=True):
     p = normalize(im, "party")
     if not p:
-        raise Unsafe("没有找到编成框，不能确认参战")
+        raise PartyNotReady("没有找到编成框，不能确认参战")
     y = p.anchors[0]
     ref = references()
     if (
         score(p.img, ref["ok"], OK, y) > 15
         or score(p.img, ref["cancel"], CANCEL, y) > 16
     ):
-        raise Unsafe("未同时看到参战页的 Cancel 和 OK，已停止")
+        raise PartyNotReady("未同时看到参战页的 Cancel 和 OK，已停止")
     failures = []
     if check_fire:
         if set(ref.get("fire", {})) != set(TEAM_BOXES):
@@ -400,6 +404,12 @@ def uia_rows(text, profile):
     return result
 
 
+def tier_hp(count):
+    from gbf_auto import CFG
+
+    return next(hp for maximum, hp in CFG["hp_thresholds"] if count <= maximum)
+
+
 def scan(im, profile, text="", *, force_ocr=False):
     p = normalize(im)
     if p is None:
@@ -440,7 +450,11 @@ def scan(im, profile, text="", *, force_ocr=False):
             reason = "人数或上限不明"
         elif n >= c or n < 1:
             reason = "已满或人数异常"
-        elif hp is None or hp <= 0 or hp < profile["min_hp"]:
+        elif (
+            hp is None
+            or hp <= 0
+            or hp < (tier_hp(n) if profile.get("tiered") else profile["min_hp"])
+        ):
             reason = "血量低于要求或不可读"
         elif y + 101 > p.img.height:
             reason = "卡片显示不全"
@@ -448,7 +462,13 @@ def scan(im, profile, text="", *, force_ocr=False):
     return cards, mode, p
 
 
-def choose(cards):
+def choose(cards, *, tiered=False):
+    if tiered:
+        eligible = [c for c in cards if not c.reason]
+        return next(
+            (c for c in eligible if c.count == 1 and c.hp >= 90),
+            eligible[0] if eligible else None,
+        )
     return max(
         (c for c in cards if not c.reason),
         key=lambda c: (c.hp, -c.count, -c.index),

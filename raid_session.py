@@ -229,6 +229,83 @@ def wait_for_battle(io, emit, now):
             raise Unsafe("已按 OK，但未核实入场结果。请检查游戏，不会重复点击")
 
 
+def confirm_desktop(io, check_party, emit, now, team_message):
+    deadline = now() + 18
+    while True:
+        io.sleep(0.55)
+        check = safe_text(io.read())
+        if is_party(check):
+            break
+        if now() >= deadline:
+            raise Stalled("等待参战页面超时")
+        if not (is_finder(check) or "loading" in check.casefold() or ep_notice(check)):
+            raise Unsafe("未确认参战页面，没有继续操作")
+    ok, failed = check_party(io.frame())
+    if failed:
+        raise Unsafe("队伍不一致 · " + "、".join(failed))
+    io.sleep(0.3)
+    if not is_party(safe_text(io.read())):
+        raise Unsafe("确认页已变化")
+    frame = io.frame()
+    ok2, failed = check_party(frame)
+    if failed or ok != ok2:
+        raise Unsafe("队伍或确认按钮位置已变化")
+    emit(team_message)
+    io.click(ok, frame)
+
+
+def select_visible(io, options, emit):
+    profile = options.profile
+    txt = safe_text(io.read())
+    if not is_finder(txt):
+        raise Unsafe("需要英文 Backup Requests → Finder 页面")
+    image = io.frame()
+    cards, mode, panel = scan(image, profile, txt)
+    io.check()
+    emit(mode + " · " + "，".join(c.summary() for c in cards))
+    hit = choose(cards)
+    if hit is None:
+        if not options.refresh or not all(
+            c.reason in ("已满或人数异常", "血量低于要求或不可读")
+            and c.hp is not None
+            and 1 <= c.count <= c.capacity
+            for c in cards
+        ):
+            raise Unsafe("没有符合条件或可确认的卡片，未点击")
+        io.sleep(6)
+        latest = safe_text(io.read())
+        if not is_finder(latest):
+            raise Unsafe("页面已变化，未刷新")
+        frame = io.frame()
+        again, _, p2 = scan(frame, profile, latest)
+        if choose(again):
+            return False
+        if any(
+            c.reason not in ("已满或人数异常", "血量低于要求或不可读")
+            or c.hp is None
+            or not 1 <= c.count <= c.capacity
+            for c in again
+        ) or not fresh_row(p2, io.frame(), again[0]):
+            raise Unsafe("列表异常，未刷新")
+        io.click(p2.point(437, p2.anchors[0] - 429 + 292), frame)
+        emit("已刷新已确认的列表")
+        io.sleep(2)
+        return False
+    # Corroborate both row identity and the count, with no host data logged.
+    latest = safe_text(io.read())
+    if not is_finder(latest):
+        raise Unsafe("救援列表已经变化")
+    image2 = io.frame()
+    if not fresh_row(panel, image2, hit):
+        raise Unsafe("所选卡片已发生变化，未点击")
+
+    if mode == "UI Automation" and uia_rows(txt, profile) != uia_rows(latest, profile):
+        raise Unsafe("参战人数已变化，未点击")
+    emit(f"选择第 {hit.index} 行，等待参战确认")
+    io.click(hit.point, image2)
+    return True
+
+
 def run_session(
     io,
     options,
@@ -236,7 +313,9 @@ def run_session(
     now=time.monotonic,
     *,
     after_join=None,
+    select_room=None,
     verify_party=None,
+    confirm_entry=confirm_desktop,
     wait_entry=None,
 ):
     """One explicit session. Leave optional battle actions and recovery to the caller."""
@@ -246,88 +325,21 @@ def run_session(
             return verify_party(frame)
         return party_check(frame, options.fire)
 
-    profile = options.profile
     if options.fire and set(references().get("fire", {})) != set(TEAM_BOXES):
         raise Unsafe("未登记队伍截图，未开始参战")
     while True:
         io.check()
-        txt = safe_text(io.read())
-        if not is_finder(txt):
-            raise Unsafe("需要英文 Backup Requests → Finder 页面")
-        image = io.frame()
-        cards, mode, panel = scan(image, profile, txt)
-        io.check()
-        emit(mode + " · " + "，".join(c.summary() for c in cards))
-        hit = choose(cards)
-        if hit is None:
-            if not options.refresh or not all(
-                c.reason in ("已满或人数异常", "血量低于要求或不可读")
-                and c.hp is not None
-                and 1 <= c.count <= c.capacity
-                for c in cards
-            ):
-                raise Unsafe("没有符合条件或可确认的卡片，未点击")
-            io.sleep(6)
-            latest = safe_text(io.read())
-            if not is_finder(latest):
-                raise Unsafe("页面已变化，未刷新")
-            frame = io.frame()
-            again, _, p2 = scan(frame, profile, latest)
-            if choose(again):
+        if select_room is not None:
+            if not select_room(io, emit):
                 continue
-            if any(
-                c.reason not in ("已满或人数异常", "血量低于要求或不可读")
-                or c.hp is None
-                or not 1 <= c.count <= c.capacity
-                for c in again
-            ) or not fresh_row(p2, io.frame(), again[0]):
-                raise Unsafe("列表异常，未刷新")
-            io.click(p2.point(437, p2.anchors[0] - 429 + 292), frame)
-            emit("已刷新已确认的列表")
-            io.sleep(2)
+        elif not select_visible(io, options, emit):
             continue
-        # Corroborate both row identity and the count, with no host data logged.
-        latest = safe_text(io.read())
-        if not is_finder(latest):
-            raise Unsafe("救援列表已经变化")
-        image2 = io.frame()
-        if not fresh_row(panel, image2, hit):
-            raise Unsafe("所选卡片已发生变化，未点击")
-
-        if mode == "UI Automation" and uia_rows(txt, profile) != uia_rows(
-            latest, profile
-        ):
-            raise Unsafe("参战人数已变化，未点击")
-        emit(f"选择第 {hit.index} 行，等待参战确认")
-        io.click(hit.point, image2)
-        deadline = now() + 18
-        while True:
-            io.sleep(0.55)
-            check = safe_text(io.read())
-            if is_party(check):
-                break
-            if now() >= deadline:
-                raise Stalled("等待参战页面超时")
-            if not (
-                is_finder(check) or "loading" in check.casefold() or ep_notice(check)
-            ):
-                raise Unsafe("未确认参战页面，没有继续操作")
-        ok, failed = check_party(io.frame())
-        if failed:
-            raise Unsafe("队伍不一致 · " + "、".join(failed))
-        io.sleep(0.3)
-        if not is_party(safe_text(io.read())):
-            raise Unsafe("确认页已变化")
-        frame = io.frame()
-        ok2, failed = check_party(frame)
-        if failed or ok != ok2:
-            raise Unsafe("队伍或确认按钮位置已变化")
-        emit(
+        team_message = (
             "队伍核对通过"
             if options.fire or verify_party
             else "沿用当前队伍，未切换编成"
         )
-        io.click(ok, frame)
+        confirm_entry(io, check_party, emit, now, team_message)
         emit("已点击一次 OK，等待游戏确认参战")
         if wait_entry is not None:
             wait_entry()

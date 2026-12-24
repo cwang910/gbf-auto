@@ -9,8 +9,10 @@ from raid_session import Options, Stalled, is_finder, run_session
 from raid_vision import Unsafe, scan
 from siete_session import SieteOptions
 
-from . import browser, siete, water
+from . import browser, finder, siete, water
 from .battle import full_turn, water_turn
+from .entry import confirm_entry
+from .limits import BackupLimit, handle_limit, has_limit
 from .page import ASSIST, Page, loading
 
 
@@ -22,8 +24,16 @@ class Config:
     cleanup: bool = False
     maximum: int = 0
     water_pbhl: bool = False
+    tiered_pbhl: bool = False
 
     def __post_init__(self):
+        if self.tiered_pbhl and (
+            not isinstance(self.game, Options)
+            or self.game.profile.get("reference") != "pbhl"
+            or self.game.profile.get("title") != finder.PBHL
+            or self.game.profile.get("capacity") != 30
+        ):
+            raise ValueError("人数分档搜怪仅用于英文 30 人大巴")
         if self.water_pbhl and (
             not isinstance(self.game, Options)
             or self.game.profile.get("reference") != "pbhl"
@@ -59,6 +69,10 @@ def redetect(page, config, emit):
             if siete.is_list(state):
                 siete.preview(state, emit)
                 return
+        elif config.tiered_pbhl:
+            if finder.on_list(state, True):
+                finder.preview(state, emit, True)
+                return
         elif is_finder(state["text"]):
             cards, _, _ = scan(page.frame(), config.game.profile, state["text"])
             if any(
@@ -80,6 +94,7 @@ class Controller:
     def complete(self):
         self.page.pending_entry = False
         self.count += 1
+        self.recovered = False
         limit = self.config.maximum
         self.emit(f"已核实 {self.count} 场" + (f" / {limit}" if limit else ""))
         if limit and self.count >= limit:
@@ -117,7 +132,7 @@ class Controller:
                     if cleanup_due:
                         initial = self.page.state("list")
                         if not siete.is_list(initial) or initial["ok"]:
-                            raise Unsafe("请先选中日文七剑救援列表")
+                            raise Unsafe("请先选中 Seofon (Impossible) 或 シエテＨＬ")
                         cleanup_due = False
                         script.cleanup()
                     if script.one():
@@ -131,15 +146,27 @@ class Controller:
                         cfg.game,
                         self.emit,
                         after_join=self.english_joined,
+                        confirm_entry=confirm_entry,
+                        select_room=finder.find_pbhl if cfg.tiered_pbhl else None,
                         **english,
                     )
                     return
+            except BackupLimit:
+                bounds = cfg.game.max3_rest if jp else (175, 200)
+                handle_limit(self.page, bounds, self.emit)
+                continue
             except (Stalled, TimeoutError) as exc:
                 if self.recovered:
                     raise Unsafe("本次已恢复过一次，再次异常，已停止") from exc
                 self.recovered = True
                 self.emit(str(exc) if isinstance(exc, Stalled) else "页面响应超时")
-                redetect(self.page, cfg, self.emit)
+                try:
+                    redetect(self.page, cfg, self.emit)
+                except BackupLimit:
+                    handle_limit(
+                        self.page, cfg.game.max3_rest if jp else (175, 200), self.emit
+                    )
+                    continue
                 if self.page.pending_entry:
                     raise Unsafe("参战结果不明，已复查列表，请手动确认，未重复参战")
                 self.emit("列表复查通过，继续检测")
@@ -165,8 +192,15 @@ def work(kind, config, emit, stop, clock, inspect_image):
                 page.sleep(3)
             return
         if kind == "preview":
+            if has_limit(page.state()):
+                log("已达三场救援上限 · 只读检查未点击")
+                return
             if jp:
                 siete.preview(page.state("list"), log)
+            elif config.tiered_pbhl and finder.on_list(
+                state := page.state("list"), True
+            ):
+                finder.preview(state, log, True)
             else:
                 text = page.read()
                 for line in inspect_image(page.frame(), config.game, text):

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from cdp_engine import browser, session as cdp_session, water
+from cdp_engine import browser, session as cdp_session, water, notice
 
 from raid_session import BreakClock, Options, run_session
 from raid_vision import (
@@ -33,6 +33,12 @@ from windows_local import Desktop, dpi_aware
 
 def inspect_image(im, options, text=""):
     check_heading(im)
+    match = notice.match(im)
+    if match:
+        return [
+            ("英文" if match[0] == "en" else "日文") + " · 已达同时救援三场上限",
+            "只读检查 · 未点击",
+        ]
     if isinstance(options, SieteOptions):
         if im.size != WINDOW:
             raise Unsafe("七剑截图需包含完整的 598 × 1004 游戏窗口")
@@ -79,7 +85,7 @@ def inspect_image(im, options, text=""):
             "六个角色、主召和主手均通过图像核对",
         ]
     cards, mode, _ = scan(im, options.profile, text)
-    hit = choose(cards)
+    hit = choose(cards, tiered=options.profile.get("tiered", False))
     return (
         [f"{mode} · {len(cards)} 行"]
         + [c.summary() for c in cards]
@@ -105,7 +111,7 @@ class Desk:
         from tkinter import ttk
 
         self.root = root
-        root.title("GBF   /   救援助手")
+        root.title("GBF   /   救援助手   ·   双语搜怪版")
         root.configure(bg="#f1f4f8")
         root.resizable(True, True)
         root.minsize(600, 665)
@@ -122,6 +128,7 @@ class Desk:
         self.fire = tk.BooleanVar(value=False)
         self.repeat = tk.BooleanVar(value=False)
         self.refresh = tk.BooleanVar(value=False)
+        self.tiered = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value="就绪 · 尚未操作游戏")
         self.timing = tk.StringVar(value="00:00")
         self.label = tk.StringVar(value="本地运行时长")
@@ -205,7 +212,7 @@ class Desk:
         tabs.pack(fill="x", padx=16, pady=(8, 0))
         for value, name in (
             ("finder", "英文  ·  大巴 / Finder"),
-            ("siete", "日文  ·  七剑 / シエテHL"),
+            ("siete", "七剑  ·  Seofon / シエテHL"),
         ):
             tab = tk.Radiobutton(
                 tabs,
@@ -269,7 +276,24 @@ class Desk:
         self.combo.current(0)
         self.combo.bind("<<ComboboxSelected>>", self.select_profile)
         self.combo.grid(row=0, column=1, sticky="ew")
-        line = field(self.en, 1, "最低 HP")
+        self.tier_choice = ttk.Checkbutton(
+            self.en,
+            text="按人数跨页搜怪 · 优先 1/30 且 HP ≥ 90%，无合适房间时自动刷新",
+            variable=self.tiered,
+            command=self.sync_cutin,
+        )
+        self.tier_choice.grid(row=1, column=0, columnspan=2, sticky="w", pady=1)
+        self.controls.append(self.tier_choice)
+        self.hp_form = tk.Frame(self.en, bg="white")
+        self.hp_form.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.rules = tk.Label(
+            self.en,
+            text="1–2 人 ≥ 50%       3–4 人 ≥ 70%       5–29 人 ≥ 90%",
+            bg="white",
+            fg="#08786c",
+        )
+        self.rules.grid(row=2, column=0, columnspan=2, sticky="w", pady=3)
+        line = field(self.hp_form, 0, "最低 HP")
         spin(line, self.hp, 0, 100)
         hint(line, "%    优先剩余血量最高的未满员救援")
         checks = [
@@ -279,8 +303,10 @@ class Desk:
         ]
         for i, (label, var) in enumerate(checks):
             cb = ttk.Checkbutton(self.en, text=label, variable=var)
-            cb.grid(row=2 + i, column=0, columnspan=2, sticky="w", pady=1)
+            cb.grid(row=3 + i, column=0, columnspan=2, sticky="w", pady=1)
             self.controls.append(cb)
+            if var is self.refresh:
+                self.refresh_choice = cb
             if var is self.fire:
                 self.fire_choice = cb
         self.water_choice = ttk.Checkbutton(
@@ -291,7 +317,7 @@ class Desk:
             if water.FILE.is_file()
             else "水大巴 · 需先登记水队与 READY 截图",
         )
-        self.water_choice.grid(row=5, column=0, columnspan=2, sticky="w", pady=1)
+        self.water_choice.grid(row=6, column=0, columnspan=2, sticky="w", pady=1)
         self.controls.append(self.water_choice)
 
         self.full_choice = ttk.Checkbutton(
@@ -300,7 +326,7 @@ class Desk:
             variable=self.english_full,
             command=self.sync_cutin,
         )
-        self.full_choice.grid(row=6, column=0, columnspan=2, sticky="w", pady=1)
+        self.full_choice.grid(row=7, column=0, columnspan=2, sticky="w", pady=1)
         self.controls.append(self.full_choice)
         caption(self.jp, "优先选择", 0)
         caption(self.jp, "跨页查找   1/6 人  ·  HP ≥ 90%", 0, 1, "#08786c")
@@ -319,7 +345,7 @@ class Desk:
         self.jp_cdp.grid(row=2, column=0, columnspan=2, sticky="ew")
         caption(
             self.jp_cdp,
-            "日文救援検索 · 設定4　使用游戏当前队伍并开启 FULL",
+            "英文 Seofon (Impossible) 或日文 シエテＨＬ · 当前队伍 FULL",
             0,
             color="#08786c",
         )
@@ -443,7 +469,27 @@ class Desk:
             and self.profile().get("reference") == "pbhl"
         )
 
+    def tiered_mode(self):
+        return (
+            self.backend.get() == "cdp"
+            and self.mode.get() == "finder"
+            and self.profile().get("reference") == "pbhl"
+            and self.tiered.get()
+        )
+
     def sync_cutin(self):
+        if self.backend.get() == "cdp" and self.profile().get("reference") == "pbhl":
+            self.tier_choice.grid()
+        else:
+            self.tier_choice.grid_remove()
+        if self.tiered_mode():
+            self.rules.grid()
+            self.hp_form.grid_remove()
+            self.refresh_choice.grid_remove()
+        else:
+            self.rules.grid_remove()
+            self.hp_form.grid()
+            self.refresh_choice.grid()
         active = self.water_mode()
         if active:
             self.full_choice.grid_remove()
@@ -477,7 +523,11 @@ class Desk:
         self.sync_cutin()
         self.chrome_btn.configure(state="normal" if cdp else "disabled")
         self.subtitle.set(
-            ("日文七剑   /   " if jp else "英文大巴   /   ")
+            (
+                ("英日七剑   /   " if cdp else "日文七剑   /   ")
+                if jp
+                else "英文大巴   /   "
+            )
             + ("后台 CDP" if cdp else "前台窗口")
         )
         self.start_buttons[0].configure(text="检查 TURN 截图" if jp else "打开截图检查")
@@ -489,7 +539,11 @@ class Desk:
                 else "请先只读检查前台 Chrome 窗口"
             )
         self.append(
-            "七剑 · 日文設定4，使用当前编成。只读检查不翻页。"
+            (
+                "七剑 · 选择 Seofon (Impossible) 或 シエテＨＬ。只读检查不翻页。"
+                if cdp
+                else "七剑 · 日文設定4，使用当前编成。只读检查不翻页。"
+            )
             if jp
             else (
                 "水大巴 · Set A，自动确认 READY Enabled。EP 由游戏处理。"
@@ -556,7 +610,13 @@ class Desk:
                 and (jp or self.english_full.get())
             ):
                 lines.append("识别到帕西瓦尔三技能动画会刷新一次并复查 FULL。")
-            lines.append("超时或连接异常会尝试刷新一次并返回救援列表。")
+            if self.tiered_mode():
+                lines.append(
+                    "将刷新并跨页查找大巴，按人数分档筛选，优先 1/30 且 HP ≥ 90%。"
+                )
+            lines.append(
+                "达到三场上限会等待。按钮失效或超时会尝试刷新一次并返回救援列表。"
+            )
         lines.append("可能消耗 EP 并导致账号受限。F8 停止工具，不会关闭游戏内 FULL。")
         message = "\n".join(lines)
         if messagebox.askokcancel("确认开启自动参战", message, default="cancel"):
@@ -570,11 +630,12 @@ class Desk:
                 else self.idle.get()
             )
             return SieteOptions(idle, (self.low.get(), self.high.get()))
-        hp = self.hp.get()
+        tiered = self.backend.get() == "cdp" and self.tiered_mode()
+        hp = 0 if tiered else self.hp.get()
         if not 0 <= hp <= 100:
             raise ValueError("血量请输入 0 至 100")
         return Options(
-            dict(self.profile(), min_hp=hp),
+            dict(self.profile(), min_hp=hp, tiered=tiered),
             self.fire.get() and not self.water_mode(),
             self.repeat.get(),
             self.refresh.get(),
@@ -595,6 +656,7 @@ class Desk:
                     opts,
                     full=self.english_full.get() or self.water_mode(),
                     water_pbhl=kind != "watch" and self.water_mode(),
+                    tiered_pbhl=kind != "watch" and self.tiered_mode(),
                     skip_cutin=self.skip_cutin.get(),
                     cleanup=self.cleanup.get(),
                     maximum=self.maximum.get() if kind == "join" else 0,
