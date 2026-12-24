@@ -293,19 +293,12 @@ class UiaTests(unittest.TestCase):
                 g.LAYOUT = old_layout
 
     def test_read_text_raises_captcha_detected(self):
-        old_tmp = g.TMP
-        with tempfile.TemporaryDirectory() as td:
-            g.TMP = os.path.join(td, '_text.tmp')
-            try:
-                def fake_run(args, **kw):
-                    with open(g.TMP, 'w', encoding='utf-8') as f:
-                        f.write('Access Verification\nEnter the verification below.\n')
-                    return SimpleNamespace(returncode=0, stderr=b'')
-                with mock.patch.object(g.subprocess, 'run', side_effect=fake_run):
-                    with self.assertRaises(g.CaptchaDetected):
-                        g.read_text()
-            finally:
-                g.TMP = old_tmp
+        fake = SimpleNamespace(returncode=0, stderr=b'',
+                               stdout=b'Access Verification\nEnter the verification below.\n')
+        with mock.patch.object(g.subprocess, 'run', return_value=fake), \
+             mock.patch.object(g.os, 'remove'):
+            with self.assertRaises(g.CaptchaDetected):
+                g.read_text()
 
     def test_captcha_markers(self):
         self.assertTrue(g.captcha_present('Access Verification\nEnter the verification below.'))

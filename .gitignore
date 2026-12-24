@@ -2,7 +2,26 @@ __pycache__/
 *.log
 run_out*.txt
 debug_*.png
+captcha_stop.png
 _text.tmp
 _t.txt
 131462
 _layout.tmp
+
+.venv/
+.raid-venv/
+dist/
+build/
+*.spec
+.ruff_cache/
+profiles/*.local.*
+tessdata/*.traineddata
+
+# Local Chrome sessions, private profiles and diagnostics
+chrome-profile/
+DevToolsActivePort
+.debug_port
+captcha_stop.json
+stop_*.png
+stop_*.json
+_page.png
