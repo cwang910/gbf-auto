@@ -37,8 +37,11 @@ BLOCK = re.compile(
 PROBLEM = re.compile(
     r"raid (?:is |has )?(?:full|ended)|battle (?:has |is )?(?:ended|full)|"
     r"participant limit|maximum number|not enough AP|insufficient AP|"
-    r"not enough (?:raid )?points|connection error|an error (?:has )?occurred|"
-    r"接続エラー",
+    r"not enough (?:raid )?points",
+    re.IGNORECASE,
+)
+TRANSIENT = re.compile(
+    r"connection error|an error (?:has )?occurred|network error|接続エラー|通信エラー|エラーが発生しました",
     re.IGNORECASE,
 )
 SIETE_DIALOG = re.compile(
@@ -59,7 +62,11 @@ EP_NOTICE = re.compile(
 )
 
 
-def safe_text(text, *, siete=False):
+class Stalled(Unsafe):
+    """A transient failure. Only the CDP controller may try one recovery."""
+
+
+def safe_text(text, *, siete=False, allow_transient=False):
     text = unicodedata.normalize("NFKC", text or "").replace("\ufffc", " ")
     if not text.strip():
         raise Unsafe("Chrome 未提供可读的游戏文字，已停止")
@@ -73,6 +80,8 @@ def safe_text(text, *, siete=False):
         or (not siete and SIETE_DIALOG.search(text))
     ):
         raise Unsafe("满员、已结束、资源不足或异常提示，已停止")
+    if not allow_transient and TRANSIENT.search(text):
+        raise Stalled("游戏连接异常")
     return text
 
 
@@ -206,8 +215,37 @@ def fresh_row(before, after, card):
     return True
 
 
-def run_session(io, options, emit, now=time.monotonic):
-    """One explicit session. No automatic dismissal, retry after OK or recovery on errors."""
+def wait_for_battle(io, emit, now):
+    deadline = now() + 25
+    while True:
+        io.sleep(1)
+        state = safe_text(io.read())
+        if is_battle(state) and not is_party(state):
+            emit("已看到战斗界面")
+            break
+        if now() >= deadline:
+            raise Stalled("参战确认后未能核实结果")
+        if not (is_party(state) or "loading" in state.casefold() or ep_notice(state)):
+            raise Unsafe("已按 OK，但未核实入场结果。请检查游戏，不会重复点击")
+
+
+def run_session(
+    io,
+    options,
+    emit,
+    now=time.monotonic,
+    *,
+    after_join=None,
+    verify_party=None,
+    wait_entry=None,
+):
+    """One explicit session. Leave optional battle actions and recovery to the caller."""
+
+    def check_party(frame):
+        if verify_party is not None:
+            return verify_party(frame)
+        return party_check(frame, options.fire)
+
     profile = options.profile
     if options.fire and set(references().get("fire", {})) != set(TEAM_BOXES):
         raise Unsafe("未登记队伍截图，未开始参战")
@@ -268,34 +306,35 @@ def run_session(io, options, emit, now=time.monotonic):
             check = safe_text(io.read())
             if is_party(check):
                 break
-            if now() >= deadline or not (
+            if now() >= deadline:
+                raise Stalled("等待参战页面超时")
+            if not (
                 is_finder(check) or "loading" in check.casefold() or ep_notice(check)
             ):
                 raise Unsafe("未确认参战页面，没有继续操作")
-        ok, failed = party_check(io.frame(), options.fire)
+        ok, failed = check_party(io.frame())
         if failed:
             raise Unsafe("队伍不一致 · " + "、".join(failed))
         io.sleep(0.3)
         if not is_party(safe_text(io.read())):
             raise Unsafe("确认页已变化")
         frame = io.frame()
-        ok2, failed = party_check(frame, options.fire)
+        ok2, failed = check_party(frame)
         if failed or ok != ok2:
             raise Unsafe("队伍或确认按钮位置已变化")
-        emit("队伍核对通过" if options.fire else "沿用当前队伍，未切换编成")
+        emit(
+            "队伍核对通过"
+            if options.fire or verify_party
+            else "沿用当前队伍，未切换编成"
+        )
         io.click(ok, frame)
         emit("已点击一次 OK，等待游戏确认参战")
-        deadline = now() + 25
-        while True:
-            io.sleep(1)
-            state = safe_text(io.read())
-            if is_battle(state) and not is_party(state):
-                emit("已看到战斗界面")
-                break
-            if now() >= deadline or not (
-                is_party(state) or "loading" in state.casefold() or ep_notice(state)
-            ):
-                raise Unsafe("已按 OK，但未核实入场结果。请检查游戏，不会重复点击")
+        if wait_entry is not None:
+            wait_entry()
+        else:
+            wait_for_battle(io, emit, now)
+        if after_join is not None and after_join():
+            return
         if not options.repeat:
             return
         emit("战斗期间只等待。回到 Finder 后再处理下一次参战")

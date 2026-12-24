@@ -24,7 +24,8 @@ def main():
     assert "ok" in ref and ("fire" not in ref or len(ref["fire"]) == 11)
     assert (ROOT / "ref_turn1.png").is_file() and (ROOT / "uia.ps1").is_file()
     assert raid_desk.SieteOptions().idle_refresh == 5
-    print("Finder, Siete and English OCR data OK")
+    assert (ROOT / "cdp_engine" / "page.js").is_file()
+    print("Finder, Siete, CDP resources and English OCR data OK")
     if sys.platform == "win32":
         ps = uia_args(1)[0]
         cmd = (
@@ -45,12 +46,15 @@ def main():
             ("siete", raid_desk.SieteOptions),
             ("finder", raid_desk.Options),
         ):
-            desk.mode.set(mode)
-            desk.switch_mode()
-            app.update_idletasks()
-            assert isinstance(desk.options(), cls)
-            desk.lock(True)
-            desk.lock(False)
+            for backend in ("cdp", "desktop"):
+                desk.mode.set(mode)
+                desk.backend.set(backend)
+                desk.switch_mode()
+                app.update_idletasks()
+                assert isinstance(desk.options(), cls)
+                desk.lock(True)
+                desk.lock(False)
+                assert bool(desk.cdp_form.winfo_manager()) == (backend == "cdp")
         desk.close()
         print("Tk GUI initialization and PowerShell syntax OK")
     else:

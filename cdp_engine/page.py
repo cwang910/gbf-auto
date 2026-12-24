@@ -1,0 +1,292 @@
+"""One dedicated tab. Check the URL and verification state before every input."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+import time
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from raid_session import TRANSIENT, Stalled, is_finder, is_party, safe_text
+from raid_vision import Unsafe, VerificationRequired, check_heading
+
+from .browser import ORIGIN, official
+
+ASSIST = ORIGIN + "/#quest/assist"
+PENDING = ASSIST + "/unclaimed"
+PROBE = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
+LOGIN = re.compile(
+    r"ログインするアカウント|ゲーム初期設定|ログインしてください|sign in to|log in to|login required|ログイン.{0,10}キャンセル|"
+    r"^\s*(?:(?:sign|log)\s*in|ログイン)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def loading(state):
+    return not state["text"].strip() or bool(
+        re.fullmatch(
+            r"\s*(?:now\s+)?(?:loading|読み込み中)[. …]*\s*",
+            state["text"],
+            re.IGNORECASE,
+        )
+    )
+
+
+def validate(data, *, siete, recovery=False):
+    if (
+        not data
+        or data.get("outside")
+        or (data.get("url") and not official(data["url"]))
+    ):
+        raise Unsafe("离开了游戏页面，已断开")
+    if data.get("verification"):
+        raise VerificationRequired()
+    if not official(data.get("url")):
+        raise Unsafe("无法确认游戏网址")
+    text = data.get("text") or ""
+    if LOGIN.search(text):
+        raise Unsafe("请在专用 Chrome 中手动登录")
+    if "パーティ編成変更" in text:
+        raise Unsafe("游戏要求变更编成，未替你确认，请手动检查")
+    if text.strip():
+        data["text"] = safe_text(text, siete=siete, allow_transient=recovery)
+    else:
+        data["text"] = ""
+    return data
+
+
+class Page:
+    def __init__(self, tab, stop, clock, *, siete=False, readonly=False):
+        self.tab = tab
+        self.stop = stop
+        self.clock = clock
+        self.siete = siete
+        self.readonly = readonly
+        self.last_frame = None
+        self.reload_epoch = None
+        self.pending_entry = False
+
+    def check(self):
+        self.clock.check()
+        if self.stop.is_set():
+            raise Unsafe("用户已停止")
+        if self.tab.closed:
+            raise Unsafe("与专用 Chrome 的连接已断开")
+
+    def sleep(self, seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            self.check()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            self.stop.wait(min(0.1, left))
+
+    def state(self, request="state", *, recovery=False):
+        self.check()
+        if request not in {"list", "state", "top", "next"}:
+            raise ValueError("unknown page operation")
+        if request in {"top", "next"}:
+            self._writable()
+            self.state("list")
+        expression = f"({PROBE})({json.dumps(request)})"
+        for attempt in range(3):
+            try:
+                data = self.tab.evaluate(expression)
+                break
+            except RuntimeError as exc:
+                # A navigation may replace the document while a read is in flight.
+                if request not in {"state", "list"} or not re.search(
+                    r"Execution context was destroyed|Cannot find context",
+                    str(exc),
+                    re.IGNORECASE,
+                ):
+                    raise
+                if attempt == 2:
+                    raise Stalled("等待新页面超时") from exc
+                self.sleep(0.3)
+        self.check()
+        return validate(data, siete=self.siete, recovery=recovery)
+
+    def read(self, **kw):
+        state = self.state()
+        text = state["text"]
+        if state["turn"] and state["full"]:
+            text += f"\nTURN {state['turn']}"
+        return text or "Loading"
+
+    def _writable(self):
+        self.check()
+        if self.readonly:
+            raise Unsafe("只读检查禁止操作页面")
+
+    def frame(self):
+        state = self.state()
+        raw = self.tab.send(
+            "Page.captureScreenshot",
+            {"format": "png", "fromSurface": True, "captureBeyondViewport": False},
+        )
+        self.check()
+        with Image.open(
+            io.BytesIO(base64.b64decode(raw["data"], validate=True))
+        ) as src:
+            if src.width * src.height > 20_000_000:
+                raise Unsafe("请缩小游戏窗口")
+            image = src.convert("RGB")
+        check_heading(image)
+        self.last_frame = (
+            state["url"],
+            state["epoch"],
+            state["width"],
+            state["height"],
+        )
+        self.check()
+        return image
+
+    def _dispatch(self, point, state):
+        self._writable()
+        x, y = point
+        if not (0 < x < state["width"] and 0 < y < state["height"]):
+            raise Unsafe("目标不在游戏可见区域内")
+        args = {"x": x, "y": y, "button": "left", "clickCount": 1}
+        self.tab.send(
+            "Input.dispatchMouseEvent", dict(args, type="mousePressed", buttons=1)
+        )
+        # Always balance a button down even if Stop was pressed meanwhile.
+        self.tab.send(
+            "Input.dispatchMouseEvent", dict(args, type="mouseReleased", buttons=0)
+        )
+        self.check()
+
+    def click(self, point, reference):
+        """The existing English scanner provides image pixels, not CSS pixels."""
+        self._writable()
+        previous = self.last_frame
+        fresh = self.frame()
+        if (
+            previous is None
+            or previous != self.last_frame
+            or fresh.size != reference.size
+        ):
+            raise Unsafe("点击前页面位置已变化")
+        x, y = point
+        box = (x - 26, y - 14, x + 26, y + 14)
+        delta = np.asarray(fresh.crop(box), dtype=np.int16) - np.asarray(
+            reference.crop(box), dtype=np.int16
+        )
+        if np.abs(delta).mean() > 4:
+            raise Unsafe("点击前目标已变化")
+        state = self.state()
+        if (state["url"], state["epoch"], state["width"], state["height"]) != previous:
+            raise Unsafe("游戏页已变化")
+        if is_party(state["text"]):
+            self.pending_entry = True
+        elif not is_finder(state["text"]) or state["ok"]:
+            raise Unsafe("未确认英文列表或参战页")
+        self._dispatch(
+            (x * state["width"] / fresh.width, y * state["height"] / fresh.height),
+            state,
+        )
+
+    def enable_ready(self, state, indicator):
+        """Only a positively identified blank READY prompt can receive this tap."""
+        from .battle import battle_page
+        from .water import ready
+
+        self._writable()
+        if indicator.enabled or not battle_page(state):
+            raise Unsafe("READY 已开启或不在战斗页面")
+        image = self.frame()
+        current = ready(image)
+        latest = self.state()
+        if (
+            current is None
+            or (not current.enabled and current != indicator)
+            or latest["ok"]
+            or latest["done"]
+            or any(
+                state[key] != latest[key]
+                for key in ("url", "epoch", "width", "height", "turn")
+            )
+            or self.last_frame
+            != (state["url"], state["epoch"], state["width"], state["height"])
+        ):
+            raise Unsafe("READY 状态已变化，未重复点击")
+        if current.enabled:
+            return False
+        x, y = current.point
+        self._dispatch(
+            (x * latest["width"] / image.width, y * latest["height"] / image.height),
+            latest,
+        )
+        return True
+
+    def press(self, state, field):
+        self._writable()
+        if field not in {"ok", "full", "refresh", "pending"}:
+            raise Unsafe("未知按钮")
+        latest = self.state()
+        if (
+            not state.get(field)
+            or latest.get(field) != state[field]
+            or any(latest[k] != state[k] for k in ("url", "epoch", "turn"))
+            or (field != "ok" and (latest["ok"] or latest["done"]))
+            or (field == "full" and (latest["active"] or latest["cutin"]))
+            or (field == "ok" and "パーティ編成変更" in latest["text"])
+        ):
+            raise Unsafe("按钮或回合已变化，取消点击")
+        if field == "ok" and latest["text"] != state["text"]:
+            # Allow a ticking countdown behind a modal, but not a different dialog.
+            def trim(text):
+                return re.sub(r"\d+:\d+:\d+", "", text)
+
+            if trim(latest["text"]) != trim(state["text"]):
+                raise Unsafe("确认信息已变化")
+        self._dispatch(latest[field], latest)
+
+    def select_row(self, old):
+        self._writable()
+        state = self.state("list")
+        from .siete import is_list, recheck
+
+        if not is_list(state) or state["ok"] or "最大3つ" in state["text"]:
+            raise Unsafe("列表已被对话框遮挡")
+
+        row = recheck(old, state["cards"])
+        self._dispatch(row["point"], state)
+
+    def reload(self, previous, *, recovery=False):
+        self._writable()
+        current = self.state(recovery=recovery)
+        if not current.get("epoch") or current["epoch"] == self.reload_epoch:
+            raise Unsafe("无法确认上一次刷新完成，未重复刷新")
+        if (
+            (current["url"], current["epoch"], current["turn"])
+            != (previous["url"], previous["epoch"], previous["turn"])
+            or (current["ok"] and not (recovery and TRANSIENT.search(current["text"])))
+            or current["done"]
+            or (not recovery and current["cutin"] != previous["cutin"])
+        ):
+            raise Unsafe("刷新前页面已变化")
+        self._writable()
+        self.reload_epoch = current["epoch"]
+        self.tab.send("Page.reload", {"ignoreCache": False})
+
+    def navigate(self, url, *, recovery=False):
+        self._writable()
+        if url not in (ASSIST, PENDING):
+            raise Unsafe("未允许的目标页面")
+        current = self.state(recovery=recovery)
+        if current["ok"] and not (
+            current["done"] or (recovery and TRANSIENT.search(current["text"]))
+        ):
+            raise Unsafe("出现未处理的确认窗口，未跳转")
+        self._writable()
+        reply = self.tab.send("Page.navigate", {"url": url})
+        if reply.get("errorText"):
+            raise Unsafe("返回救援列表失败")

@@ -1,0 +1,158 @@
+"""One confirmed turn. A cut-in reload is independent of error recovery."""
+
+import re
+import unicodedata
+from urllib.parse import urlsplit
+
+from raid_session import Stalled
+from raid_vision import Unsafe
+
+PERCIVAL = ("ケーニヒ・ベシュテレン", "koenig dekret")
+
+
+def percival_cutin(text):
+    label = unicodedata.normalize("NFKC", text or "").casefold().replace("ö", "oe")
+    label = " ".join(label.split())
+    return any(name in label for name in PERCIVAL)
+
+
+def battle_page(state):
+    return bool(re.match(r"^raid(?:_multi)?(?:/|$)", urlsplit(state["url"]).fragment))
+
+
+def full_turn(page, emit, *, skip_cutin, initial=None):
+    """Observe the first turn. Never fire a character skill or change a party."""
+    first = None
+    battle_url = None
+    old_document = None
+    sent = False
+    refreshed = False
+    state = initial
+    for _ in range(300):
+        if state is None:
+            page.sleep(0.4)
+            state = page.state()
+        if state["done"]:
+            emit("已确认战斗结算")
+            return
+        if not battle_page(state):
+            if state["text"] and "loading" not in state["text"].casefold():
+                raise Unsafe("战斗页面已变化")
+            state = None
+            continue
+        if battle_url is not None and state["url"] != battle_url:
+            raise Unsafe("战斗已切换，未继续操作")
+        if state.get("ok"):
+            raise Unsafe("战斗出现未预期的确认窗口")
+        if state["epoch"] == old_document:
+            state = None
+            continue
+        turn = state.get("turn")
+        if turn and first is not None and turn != first:
+            if turn < first:
+                raise Unsafe("无法确认回合变化")
+            emit(f"回合 {first} → {turn} · 已完成")
+            return
+        if turn and first is None:
+            first = turn
+            battle_url = state["url"]
+        if skip_cutin and not refreshed and turn and percival_cutin(state.get("cutin")):
+            # One visible animation per battle, never match text in a skill description.
+            old_document = state["epoch"]
+            refreshed = True
+            sent = False
+            page.reload(state)
+            emit("识别到限定帕西瓦尔三技能 · 刷新一次，复查回合")
+        elif turn and state["full"] and not sent and not state.get("cutin"):
+            if not state["active"]:
+                page.press(state, "full")
+                emit("刷新后补按 FULL" if refreshed else "已开启 FULL")
+            else:
+                emit("FULL 已开启，保持当前状态")
+            sent = True
+        state = None
+    raise Stalled("等待回合推进或结算超时")
+
+
+def water_turn(page, emit):
+    """Require READY Enabled on initial entry and once more after the paired cue."""
+    from raid_session import ep_notice, is_party
+
+    from . import water
+    from .page import loading
+
+    battle_url = None
+    previous_epoch = None
+    epoch = None
+    tapped = False
+    enabled = False
+    hud_frames = 0
+    first_turn = None
+    for _ in range(360):
+        page.sleep(0.13)
+        state = page.state()
+        if state["done"]:
+            emit("水大巴 · 已结算，停止操作")
+            return
+        if not battle_page(state):
+            if loading(state) or (
+                battle_url is None
+                and (is_party(state["text"]) or ep_notice(state["text"]))
+            ):
+                continue
+            raise Unsafe("水大巴未进入预期战斗页")
+        if battle_url is not None and state["url"] != battle_url:
+            raise Unsafe("战斗已切换，停止水大巴操作")
+        if state["ok"]:
+            raise Unsafe("战斗出现未知确认框")
+        if state["epoch"] == previous_epoch:
+            continue
+        if epoch is None:
+            epoch = state["epoch"]
+            battle_url = state["url"]
+        if epoch != state["epoch"]:
+            raise Unsafe("战斗页被另外刷新，已停止")
+        image = page.frame()
+        if not enabled:
+            indicator = water.ready(image)
+            if indicator is not None:
+                if not indicator.enabled:
+                    if tapped:
+                        continue
+                    tapped = page.enable_ready(state, indicator)
+                    if tapped:
+                        emit("水大巴 · READY 未开启，已点一次，等待 Enabled")
+                        continue
+                    # A late Enabled banner appeared on the second read.
+                enabled = True
+                if previous_epoch is not None:
+                    emit("水大巴 · 刷新后已确认 READY Enabled")
+                    return
+                emit("水大巴 · 入场已确认 READY Enabled")
+                continue
+            if state.get("full") or state.get("turn"):
+                hud_frames += 1
+                if hud_frames >= 6:
+                    raise Unsafe("未能确认 READY 的 Enabled，未重复切换 FA")
+            continue
+        if state.get("turn") and first_turn is None:
+            first_turn = state["turn"]
+        if water.summon(image).matched:
+            # The marker and greyed Call must still coexist on a fresh frame.
+            if not water.summon(page.frame()).matched:
+                continue
+            page.reload(state)
+            emit("水大巴 · 紫色召唤图标与灰色 Quick Summon 已确认，刷新一次")
+            previous_epoch = epoch
+            epoch = None
+            enabled = tapped = False
+            hud_frames = 0
+            continue
+        if first_turn and state.get("turn") and state["turn"] > first_turn:
+            emit("水大巴 · 回合已推进，未同时看到两个召唤信号，未刷新")
+            return
+    if enabled:
+        raise Unsafe("未同时确认紫色召唤与 Quick Summon 已使用，未执行召唤刷新")
+    if battle_url is None or (epoch is None and previous_epoch):
+        raise Stalled("等待水大巴战斗载入超时")
+    raise Unsafe("未能核实 READY Enabled，请手动确认 FA")

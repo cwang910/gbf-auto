@@ -847,6 +847,8 @@ def run():
             # 實測 loading 中太早點擊會被吃掉：還看到サポーター畫面就再點擊
             for _ in range(5):
                 if 'パーティ編成変更' in txt:
+                    if desk:
+                        raise ManualCheck('遊戲要求變更編成，請手動確認')
                     log('party change confirm -> OK')
                     click(hwnd, *CFG['party_change_ok'])
                 elif 'サポーター' in txt:
