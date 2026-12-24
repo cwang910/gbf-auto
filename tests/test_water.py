@@ -187,12 +187,12 @@ class WaterReference(unittest.TestCase):
         page.read.side_effect = [
             text,
             text,
-            "Set A Auto Select Cancel OK",
-            "Set A Auto Select Cancel OK",
         ]
         page.state.side_effect = [
             listing(text=text),
-            state(url=PARTY, text="Auto Select Cancel OK"),
+            state(url=PARTY, text="Set A Auto Select Cancel OK"),
+            state(url=PARTY, text="Set A Auto Select Cancel OK"),
+            state(url=PARTY, text="Drop Items"),
             state(),
             state(),
             state(epoch=2),

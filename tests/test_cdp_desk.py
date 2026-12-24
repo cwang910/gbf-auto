@@ -415,7 +415,12 @@ class PageTests(unittest.TestCase):
         page.last_frame = (PARTY, 1, 600, 1050)
         page.frame = Mock(return_value=img)
         page.tab.evaluate.return_value = state(url=PARTY, text="Auto Select Cancel OK")
-        page.click((600, 900), img)
+        page.click(
+            (600, 900),
+            img,
+            confirm=Mock(return_value=((600, 900), [])),
+            expected=page.last_frame,
+        )
         self.assertTrue(page.pending_entry)
         args = [c.args[1] for c in page.tab.send.call_args_list]
         self.assertEqual(
@@ -550,8 +555,17 @@ class RaidFlowTests(unittest.TestCase):
         )
         finder = listing(text=text, epoch=2)
         confirm = "Set B\nAuto Select\nCancel\nOK"
-        page.state.side_effect = [Stalled("error"), state(), finder, finder, finder]
-        page.read.side_effect = [text, text, confirm, confirm, "TURN 1"]
+        panel = state(url=PARTY, text=confirm, turn=None, full=None)
+        page.state.side_effect = [
+            Stalled("error"),
+            state(),
+            finder,
+            finder,
+            finder,
+            panel,
+            panel,
+        ]
+        page.read.side_effect = [text, text, "TURN 1"]
         page.frame.side_effect = [cards, cards, cards, party, party]
         ctl = Controller(page, EN, Mock())
         ctl.run()

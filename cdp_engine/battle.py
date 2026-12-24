@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 from raid_session import Stalled
 from raid_vision import Unsafe
 
+from .page import TargetChanged
+
 PERCIVAL = ("ケーニヒ・ベシュテレン", "koenig dekret")
 
 
@@ -27,6 +29,7 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
     old_document = None
     sent = False
     refreshed = False
+    changed = 0
     state = initial
     for _ in range(300):
         if state is None:
@@ -65,7 +68,15 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
             emit("识别到限定帕西瓦尔三技能 · 刷新一次，复查回合")
         elif turn and state["full"] and not sent and not state.get("cutin"):
             if not state["active"]:
-                page.press(state, "full")
+                try:
+                    page.press(state, "full")
+                except TargetChanged:
+                    changed += 1
+                    if changed > 2:
+                        raise
+                    emit("FULL 或回合变化，重新读取战斗状态")
+                    state = None
+                    continue
                 emit("刷新后补按 FULL" if refreshed else "已开启 FULL")
             else:
                 emit("FULL 已开启，保持当前状态")
@@ -79,7 +90,7 @@ def water_turn(page, emit):
     from raid_session import ep_notice, is_party
 
     from . import water
-    from .page import loading
+    from .page import loading, supporter
 
     battle_url = None
     previous_epoch = None
@@ -97,7 +108,11 @@ def water_turn(page, emit):
         if not battle_page(state):
             if loading(state) or (
                 battle_url is None
-                and (is_party(state["text"]) or ep_notice(state["text"]))
+                and (
+                    supporter(state)
+                    or is_party(state["text"])
+                    or ep_notice(state["text"])
+                )
             ):
                 continue
             raise Unsafe("水大巴未进入预期战斗页")

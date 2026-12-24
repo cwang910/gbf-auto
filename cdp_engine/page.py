@@ -12,19 +12,34 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from raid_session import TRANSIENT, Stalled, is_finder, is_party, safe_text
+from raid_session import TRANSIENT, Stalled, is_finder, safe_text
 from raid_vision import Unsafe, VerificationRequired, check_heading
 
+from . import notice
 from .browser import ORIGIN, official
+from .limits import BackupLimit, has_limit, is_limit
 
 ASSIST = ORIGIN + "/#quest/assist"
 PENDING = ASSIST + "/unclaimed"
+SUPPORTER = re.compile(
+    re.escape(ORIGIN) + r"/#quest/supporter(?:_raid)?/[0-9]+(?:/[0-9]+)*/?"
+)
+
+
+def supporter(state):
+    return bool(SUPPORTER.fullmatch(state["url"]))
+
+
 PROBE = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
 LOGIN = re.compile(
     r"ログインするアカウント|ゲーム初期設定|ログインしてください|sign in to|log in to|login required|ログイン.{0,10}キャンセル|"
     r"^\s*(?:(?:sign|log)\s*in|ログイン)\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
+
+
+class TargetChanged(Stalled):
+    """The old target is no longer actionable. Never click its old position."""
 
 
 def loading(state):
@@ -54,7 +69,9 @@ def validate(data, *, siete, recovery=False):
     if "パーティ編成変更" in text:
         raise Unsafe("游戏要求变更编成，未替你确认，请手动检查")
     if text.strip():
-        data["text"] = safe_text(text, siete=siete, allow_transient=recovery)
+        data["text"] = safe_text(
+            text, siete=siete or is_limit(text), allow_transient=recovery
+        )
     else:
         data["text"] = ""
     return data
@@ -87,7 +104,7 @@ class Page:
                 return
             self.stop.wait(min(0.1, left))
 
-    def state(self, request="state", *, recovery=False):
+    def state(self, request="state", *, recovery=False, allow_limit=False):
         self.check()
         if request not in {"list", "state", "top", "next"}:
             raise ValueError("unknown page operation")
@@ -111,11 +128,46 @@ class Page:
                     raise Stalled("等待新页面超时") from exc
                 self.sleep(0.3)
         self.check()
-        return validate(data, siete=self.siete, recovery=recovery)
+        result = validate(data, siete=self.siete, recovery=recovery)
+        if (
+            notice.FILE.is_file()
+            and (result["url"] == ASSIST or supporter(result))
+            and (
+                (not result["ok"] and is_limit(result["text"]))
+                or (
+                    not is_limit(result["text"])
+                    and (
+                        result.get("dialog")
+                        or (result["ok"] and result["url"] == ASSIST)
+                    )
+                )
+            )
+        ):
+            image = self._capture()
+            match = notice.match(image)
+            if match:
+                language, (x, y) = match
+                point = [
+                    round(x * result["width"] / image.width),
+                    round(y * result["height"] / image.height),
+                ]
+                if result["ok"] and any(
+                    abs(a - b) > 14 for a, b in zip(result["ok"], point)
+                ):
+                    raise Unsafe("上限弹窗按钮位置不符，未点击")
+                result["limit_image"] = language
+                result["ok"] = result["ok"] or point
+        if not self.readonly and not allow_limit and has_limit(result):
+            raise BackupLimit("同时救援已达三场")
+        return result
 
     def read(self, **kw):
         state = self.state()
         text = state["text"]
+        # The original confirmation can remain visible after the click. Never
+        # interpret a skill called "Attack" in that panel as a successful join.
+        if self.pending_entry and supporter(state):
+            return "Loading"
         if state["turn"] and state["full"]:
             text += f"\nTURN {state['turn']}"
         return text or "Loading"
@@ -125,8 +177,7 @@ class Page:
         if self.readonly:
             raise Unsafe("只读检查禁止操作页面")
 
-    def frame(self):
-        state = self.state()
+    def _capture(self):
         raw = self.tab.send(
             "Page.captureScreenshot",
             {"format": "png", "fromSurface": True, "captureBeyondViewport": False},
@@ -139,6 +190,12 @@ class Page:
                 raise Unsafe("请缩小游戏窗口")
             image = src.convert("RGB")
         check_heading(image)
+        self.check()
+        return image
+
+    def frame(self):
+        state = self.state()
+        image = self._capture()
         self.last_frame = (
             state["url"],
             state["epoch"],
@@ -163,7 +220,7 @@ class Page:
         )
         self.check()
 
-    def click(self, point, reference):
+    def click(self, point, reference, *, confirm=None, expected=None):
         """The existing English scanner provides image pixels, not CSS pixels."""
         self._writable()
         previous = self.last_frame
@@ -184,14 +241,28 @@ class Page:
         state = self.state()
         if (state["url"], state["epoch"], state["width"], state["height"]) != previous:
             raise Unsafe("游戏页已变化")
-        if is_party(state["text"]):
+        css = (x * state["width"] / fresh.width, y * state["height"] / fresh.height)
+        if confirm is not None:
+            if (
+                expected != previous
+                or not supporter(state)
+                or self.pending_entry
+                or state["done"]
+            ):
+                raise Unsafe("参战页已变化或已确认，未重复点击")
+            ok, failed = confirm(fresh)
+            if failed or ok != point:
+                raise Unsafe("点击前队伍或确认按钮发生变化")
+            # If Chrome exposes an OK hit target, it must be this very button.
+            target = state.get("ok")
+            if target and (
+                abs(target[0] - css[0]) > 40 or abs(target[1] - css[1]) > 12
+            ):
+                raise Unsafe("确认按钮被其他对话框遮挡，未点击")
             self.pending_entry = True
-        elif not is_finder(state["text"]) or state["ok"]:
-            raise Unsafe("未确认英文列表或参战页")
-        self._dispatch(
-            (x * state["width"] / fresh.width, y * state["height"] / fresh.height),
-            state,
-        )
+        elif not is_finder(state["text"]) or state["ok"] or supporter(state):
+            raise Unsafe("未确认英文救援列表")
+        self._dispatch(css, state)
 
     def enable_ready(self, state, indicator):
         """Only a positively identified blank READY prompt can receive this tap."""
@@ -226,6 +297,21 @@ class Page:
         )
         return True
 
+    def dismiss_limit(self, state):
+        self._writable()
+        latest = self.state(allow_limit=True)
+        if not (
+            has_limit(state)
+            and has_limit(latest)
+            and latest["ok"]
+            and all(
+                state[k] == latest[k] for k in ("url", "epoch", "ok", "width", "height")
+            )
+        ):
+            return False
+        self._dispatch(latest["ok"], latest)
+        return True
+
     def press(self, state, field):
         self._writable()
         if field not in {"ok", "full", "refresh", "pending"}:
@@ -239,7 +325,20 @@ class Page:
             or (field == "full" and (latest["active"] or latest["cutin"]))
             or (field == "ok" and "パーティ編成変更" in latest["text"])
         ):
-            raise Unsafe("按钮或回合已变化，取消点击")
+            if (
+                latest["url"] == state["url"]
+                and not latest["ok"]
+                and field in ("refresh", "full", "pending")
+            ):
+                raise TargetChanged("按钮或回合已变化，取消旧点击")
+            if (
+                field == "ok"
+                and supporter(latest)
+                and not latest["ok"]
+                and not latest["done"]
+            ):
+                raise TargetChanged("确认按钮已消失，重新检测")
+            raise Unsafe("页面或弹窗已变化，取消点击")
         if field == "ok" and latest["text"] != state["text"]:
             # Allow a ticking countdown behind a modal, but not a different dialog.
             def trim(text):
@@ -249,26 +348,33 @@ class Page:
                 raise Unsafe("确认信息已变化")
         self._dispatch(latest[field], latest)
 
-    def select_row(self, old):
+    def select_row(self, old, *, pbhl=False):
         self._writable()
         state = self.state("list")
-        from .siete import is_list, recheck
+        from .finder import on_list, recheck
 
-        if not is_list(state) or state["ok"] or "最大3つ" in state["text"]:
+        if not on_list(state, pbhl) or state["ok"] or is_limit(state["text"]):
             raise Unsafe("列表已被对话框遮挡")
 
-        row = recheck(old, state["cards"])
+        row = recheck(old, state["cards"], pbhl)
         self._dispatch(row["point"], state)
 
-    def reload(self, previous, *, recovery=False):
+    def reload(self, previous, *, recovery=False, limit=False):
         self._writable()
-        current = self.state(recovery=recovery)
+        current = self.state(recovery=recovery, allow_limit=limit)
+        limit_ok = limit and has_limit(previous) and has_limit(current)
+        if limit and not limit_ok:
+            raise Unsafe("上限提示已变化，未刷新")
         if not current.get("epoch") or current["epoch"] == self.reload_epoch:
             raise Unsafe("无法确认上一次刷新完成，未重复刷新")
         if (
             (current["url"], current["epoch"], current["turn"])
             != (previous["url"], previous["epoch"], previous["turn"])
-            or (current["ok"] and not (recovery and TRANSIENT.search(current["text"])))
+            or (
+                current["ok"]
+                and not limit_ok
+                and not (recovery and TRANSIENT.search(current["text"]))
+            )
             or current["done"]
             or (not recovery and current["cutin"] != previous["cutin"])
         ):
